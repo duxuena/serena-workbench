@@ -495,9 +495,15 @@
   // 待办：归属开始日、截止日、跨度天数与进度
   function todoStart(t) { return t.startDate || (t.createdAt ? toDateStr(new Date(t.createdAt)) : todayStr()); }
   function todoEnd(t) { return t.date || todoStart(t); }
-  // 前一天没完成：任务开始日早于今天（含跨越多天的任务）、且至今仍未勾选完成
-  // 只要这一天（或跨天任务里的某一天）已经过去而任务仍未完成，次日就显示「未完成」
+  // 统计栏口径：存在已过去、应执行却至今仍未完成的任务（含跨天任务）
   function todoMissed(t) { return !t.done && todoStart(t) < todayStr(); }
+  // 逐日独立判定某一天是否「未完成」：
+  // 今天尚未结束，不能判定今天；只有已经过去的日子（day < 今天）才判定，
+  // 且只依据这一天本身是否在任务跨度内、任务至今是否完成，
+  // 昨天没完成不连带影响明天对今天的判断。
+  function todoMissedOn(t, day) {
+    return !t.done && day < todayStr() && day >= todoStart(t) && day <= todoEnd(t);
+  }
   function todoSpan(t) {
     const s = todoStart(t), e = todoEnd(t);
     return Math.max(1, dayDiff(s, e) + 1);
@@ -990,7 +996,7 @@
       h += '<div class="todo-list todo-grid">';
       selItems.forEach(t => {
         const prog = todoProgress(t, sel);
-        const missed = todoMissed(t);
+        const missed = todoMissedOn(t, sel);
         const meta = (prog.multi
           ? esc(todoStart(t).slice(5)) + ' 起 · 截止 ' + esc(todoEnd(t).slice(5)) + ' · 共 ' + prog.span + ' 天'
           : (t.date ? '截止 ' + esc(t.date) : '未排期')) + (missed ? ' · 未完成' : '');
