@@ -229,6 +229,7 @@
   let syncMessage = "";
   let pushTimer = null;
   let syncing = false;
+  let deferredInstallPrompt = null;
 
   function setSyncStatus(status, message) {
     syncStatus = status;
@@ -2342,6 +2343,22 @@
       : syncStatus === "error" ? "同步出错：" + esc(syncMessage) : "云端已配置，等待同步…";
 
     let h = '<div class="settings-single">';
+    // 安装到桌面
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+    h += '<div class="card settings-card">' +
+      '<h3>安装到桌面 / 主屏幕</h3>' +
+      '<div class="desc">像 App 一样独立窗口打开，桌面有图标，不用每次输网址。数据仍与云端同步。</div>' +
+      (isStandalone
+        ? '<div class="status-box"><span class="sync-dot synced"></span><span>已作为桌面应用运行</span></div>'
+        : (deferredInstallPrompt
+          ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button type="button" class="btn btn-primary" data-action="install-app">安装到桌面</button></div>'
+          : '') +
+          '<div class="install-guide"><div><b>电脑（Chrome / Edge）</b>：点地址栏右侧的「安装」图标（或菜单 → 保存并分享 → 安装此应用）。</div>' +
+          '<div><b>iPhone（Safari）</b>：点底部「分享」→「添加到主屏幕」。</div>' +
+          '<div><b>安卓（Chrome）</b>：点右上角「⋮」→「安装应用」/「添加到主屏幕」。</div></div>'
+      ) +
+      '</div>';
+
     // 同步配置
     h += '<div class="card settings-card">' +
       '<h3>云端同步配置</h3>' +
@@ -3326,6 +3343,15 @@
 
     /* Settings */
     if (action === "sync-now") { await syncNow(true); return; }
+    if (action === "install-app") {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        if (choice && choice.outcome === "accepted") toast("正在安装到桌面…");
+      }
+      return;
+    }
     if (action === "dismiss-remind") { remindQueue = []; const el = document.getElementById("remindBanner"); if (el) el.hidden = true; return; }
     if (action === "toggle-remind") { state.remindEnabled = !state.remindEnabled; markChanged(); render(); toast(state.remindEnabled ? "已开启提醒" : "已关闭提醒"); return; }
     if (action === "ask-notify") { askNotifyPermission(); return; }
@@ -3430,6 +3456,16 @@
     if (e.target.id === "moreBackdrop") closeMore();
   });
   document.getElementById("syncPill").addEventListener("click", () => switchView("settings"));
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (ui.view === "settings") render();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    toast("已安装到桌面，可从桌面图标直接打开");
+    if (ui.view === "settings") render();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!document.getElementById("modalBackdrop").hidden) closeModal();
