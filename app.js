@@ -2341,7 +2341,7 @@
       : syncStatus === "synced" ? "云端同步正常，改动会自动保存并推送。"
       : syncStatus === "error" ? "同步出错：" + esc(syncMessage) : "云端已配置，等待同步…";
 
-    let h = '<div class="settings-grid"><div>';
+    let h = '<div class="settings-single">';
     // 同步配置
     h += '<div class="card settings-card">' +
       '<h3>云端同步配置</h3>' +
@@ -2358,6 +2358,10 @@
         '</div>' +
       '</form>' +
       '<div class="notice">提示：数据保存在你自己的 Supabase 项目里，我不会接触你的内容。空间码请妥善保管，不要告诉他人。</div>' +
+      '<details class="sql-details"><summary>需要重新建表时展开 SQL</summary>' +
+      '<div class="code-block" id="sqlBlock">' + esc(SQL_SETUP) + '</div>' +
+      '<button class="btn btn-sm" data-action="copy-sql">复制 SQL</button>' +
+      '</details>' +
       '</div>';
 
     // AI 评价配置（可选）
@@ -2404,21 +2408,6 @@
       '</div>' +
       '</div>';
     h += '</div>';
-
-    // 右侧：开通步骤
-    h += '<div><div class="card settings-card">' +
-      '<h3>5 分钟开通 Supabase（免费）</h3>' +
-      '<div class="desc">只需一次，之后手机和电脑打开同一网址即可自动同步。</div>' +
-      '<ol class="steps">' +
-        '<li>打开 <a href="https://supabase.com" target="_blank" rel="noopener" style="color:var(--accent)">supabase.com</a>，注册并新建一个 Project（区域选 Singapore / Tokyo 会快一些）。</li>' +
-        '<li>左侧进入 <code>SQL Editor</code> → <code>New query</code>，粘贴下方 SQL 后点 Run，建好数据表。</li>' +
-        '<li>本工作台已预填好 Project URL 与 Publishable Key（新版 Supabase 在 <code>Project Settings</code> → <code>API Keys</code> 复制 Publishable key；Project URL 为 <code>https://&lt;项目ref&gt;.supabase.co</code>，也可点顶部 <code>Connect</code> 查看）。</li>' +
-        '<li>自己设定一个「空间码」（如 <code>my-workbench-2026</code>），点「保存并连接」。看到「已云同步」即成功。</li>' +
-        '<li>手机浏览器打开同一网址，填同样的空间码（URL 与 Key 已预填），历史数据就都在了。可在手机浏览器菜单里选「添加到主屏幕」，像 App 一样使用。</li>' +
-      '</ol>' +
-      '<div class="code-block" id="sqlBlock">' + esc(SQL_SETUP) + '</div>' +
-      '<button class="btn btn-sm" data-action="copy-sql">复制 SQL</button>' +
-      '</div></div></div>';
 
     el.innerHTML = h;
   }
