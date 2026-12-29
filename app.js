@@ -88,7 +88,7 @@
       milestones: [],          // { id, title, date, createdAt }
       hiddenFestivals: [],     // 用户隐藏的默认节日 key
       // 每日新闻
-      news: [],                // { id, date, direction, title, summary, analysis, source, sourceUrl, createdAt }
+      news: [],                // { id, date, direction, title, summary, analysis, source, sourceUrl, learnedDates:[], createdAt }
       // 灵感收集
       inspirations: [],        // { id, type, title, url, note, status, createdAt }
       // 成长复盘
@@ -118,6 +118,7 @@
     s.milestones = s.milestones || [];
     s.hiddenFestivals = s.hiddenFestivals || [];
     s.news = s.news || [];
+    s.news.forEach(n => { if (!Array.isArray(n.learnedDates)) n.learnedDates = []; });
     s.inspirations = s.inspirations || [];
     s.retros = s.retros || [];
     s.reviewPool = s.reviewPool || [];
@@ -1524,14 +1525,15 @@
     const bestStreak = state.habits.reduce((m, h) => Math.max(m, streakOf(h.id)), 0);
     const rstats = reviewStats();
     const due = dueReviewCount();
-    const todayNews = state.news.filter(n => n.date === today).length;
-    const yestNews = state.news.filter(n => n.date === yest).length;
+    // 当日学习的新闻条数（按「完成学习」标记统计，而非新闻抓取条数）
+    const todayNews = state.news.filter(n => (n.learnedDates || []).indexOf(today) >= 0).length;
+    const yestNews = state.news.filter(n => (n.learnedDates || []).indexOf(yest) >= 0).length;
     // 较昨日：优先取当天快照，缺失时按现有数据估算（如昨日打卡、昨日新闻）
     const snap = state.dailyStats || {};
     const prevSnap = snap[yest];
     const openTodosYest = prevSnap ? prevSnap.openTodos : (openTodos.length + doneTodos - state.todos.filter(t => t.createdAt && toDateStr(new Date(t.createdAt)) === today).length);
     const dueYest = prevSnap ? prevSnap.due : state.reviewPool.filter(p => p.due && p.due <= yest).length;
-    snapshotDailyStats(today, { openTodos: openTodos.length, checked: checkedToday, due, news: todayNews });
+    snapshotDailyStats(today, { openTodos: openTodos.length, checked: checkedToday, due, news: todayNews, learnedNews: todayNews });
     const hero = heroMessage(openTodos, checkedToday, due, state.habits.length);
 
     let h = '<div class="overview-hero">' +
@@ -1541,7 +1543,7 @@
           '<span class="hero-chip"><span class="chip-label">待办 <strong>' + openTodos.length + '</strong> 项未完成</span>' + deltaTag(openTodos.length, openTodosYest) + '</span>' +
           '<span class="hero-chip"><span class="chip-label">今日打卡 <strong>' + checkedToday + '/' + state.habits.length + '</strong></span>' + deltaTag(checkedToday, checkedYest) + '</span>' +
           '<span class="hero-chip"><span class="chip-label">待复习 <strong>' + due + '</strong> 条</span>' + deltaTag(due, dueYest) + '</span>' +
-          '<span class="hero-chip"><span class="chip-label">今日新闻 <strong>' + todayNews + '</strong> 条</span>' + deltaTag(todayNews, yestNews) + '</span>' +
+          '<span class="hero-chip"><span class="chip-label">今日学习新闻 <strong>' + todayNews + '</strong> 条</span>' + deltaTag(todayNews, yestNews) + '</span>' +
         '</div></div>' +
       '<div class="card panel focus-panel">' + panelTitle("focus", "待办达成", '<span class="sub">完成率</span>') +
         '<div class="focus-rings">' +
@@ -1954,8 +1956,8 @@
       const soft = hexToRgba(mc, .22);
       const deep = lerpHex(mc, "#3a2f1e", .48);
       const moodBadge = l.mood
-        ? '<span class="mood-pill" style="background:' + soft + ';color:' + deep + ';border-color:' + hexToRgba(mc, .45) + '">' + (mo ? mo[2] : "") + ' ' + esc(moodLabel(l.mood)) + '</span>'
-        : '<span class="mood-pill none">未记心情</span>';
+        ? '<span class="mood-pill" style="background:' + soft + ';color:' + deep + ';border-color:' + hexToRgba(mc, .45) + '"><span class="mood-pill-emoji">' + (mo ? mo[2] : "") + '</span><span class="mood-pill-label">' + esc(moodLabel(l.mood)) + '</span></span>'
+        : '<span class="mood-pill none"><span class="mood-pill-emoji">·</span><span class="mood-pill-label">未记心情</span></span>';
       const tags = [];
       if (l.sleepHours) tags.push('<span class="jtag sleep">' + jtagIcon("sleep") + '睡眠 ' + esc(l.sleepHours) + ' 小时</span>');
       if (l.sleepQuality) tags.push('<span class="jtag sleep">' + jtagIcon("sleep") + esc(l.sleepQuality) + '</span>');
@@ -2273,10 +2275,12 @@
     if (!list.length) {
       return el.innerHTML = h + '<div class="card empty-state"><div class="empty-icon">▤</div><p>还没有新闻。每日自动化会在每天早上把要闻与解读送到这里，也可以点「+ 手动添加」自己记一条</p></div>';
     }
+    const today = todayStr();
     list.forEach(n => {
       const dirColor = NEWS_DIR_COLORS[n.direction] || "var(--accent)";
       const inPool = state.reviewPool.some(p => p.sourceType === "news" && p.sourceId === n.id);
-      h += '<div class="card news-card">' +
+      const learnedToday = (n.learnedDates || []).indexOf(today) >= 0;
+      h += '<div class="card news-card' + (learnedToday ? ' is-learned' : '') + '">' +
         '<div class="news-card-head"><div class="news-title">' + esc(n.title) + '</div>' +
         '<span class="news-dir" style="background:' + dirColor + '1a;color:' + dirColor + '">' + esc(n.direction || "综合") + '</span></div>' +
         '<div class="news-meta"><span>' + esc(n.date || "") + '</span>' +
@@ -2285,7 +2289,9 @@
         (n.analysis ? '<div class="news-analysis"><div class="lbl">专业判断与解读</div><div class="txt">' + esc(n.analysis) + '</div></div>' : '') +
         (n.sourceUrl ? '<div class="news-source">' + linkSvg() + ' <a href="' + esc(n.sourceUrl) + '" target="_blank" rel="noopener">查看原文 / 来源</a></div>' : '') +
         '<div class="news-foot">' +
+          '<button class="btn btn-sm news-learn-btn' + (learnedToday ? ' learned' : '') + '" data-action="news-learned" data-id="' + n.id + '">' + (learnedToday ? '✓ 今日已学习' : '✓ 完成学习') + '</button>' +
           '<button class="btn btn-sm ' + (inPool ? "" : "btn-primary") + '" data-action="news-to-review" data-id="' + n.id + '" ' + (inPool ? "disabled" : "") + '>' + (inPool ? "✓ 已加入复习" : "+ 加入复习池") + '</button>' +
+          '<div class="spacer"></div>' +
           '<button class="icon-btn" data-action="edit-news" data-id="' + n.id + '" title="编辑">' + editSvg() + '</button>' +
           '<button class="icon-btn danger" data-action="delete-news" data-id="' + n.id + '" title="删除">' + trashSvg() + '</button>' +
         '</div></div>';
@@ -3380,6 +3386,17 @@
       addToReviewPool("news", n.id, n.title, (n.summary || "") + (n.analysis ? "\n解读：" + n.analysis : ""));
       return;
     }
+    if (action === "news-learned") {
+      const n = state.news.find(x => x.id === id);
+      if (!n) return;
+      n.learnedDates = Array.isArray(n.learnedDates) ? n.learnedDates : [];
+      const t = todayStr();
+      const idx = n.learnedDates.indexOf(t);
+      if (idx >= 0) { n.learnedDates.splice(idx, 1); toast("已取消今日学习标记"); }
+      else { n.learnedDates.push(t); toast("已标记今日完成学习"); }
+      markChanged(); render();
+      return;
+    }
 
     /* Inspiration */
     if (action === "insp-filter") { ui.inspFilter = el.dataset.filter; render(); return; }
@@ -3650,11 +3667,16 @@
       const items = Array.isArray(feed) ? feed : (feed && feed.items) || [];
       if (!items.length) return;
       // 自动新闻（auto- 前缀）以 news-feed.json 为准整体替换，避免精简/修改后旧条目残留在本地缓存
+      // 保留用户已标记的学习日期（learnedDates），不被每日抓取覆盖
+      const oldById = {};
+      state.news.forEach(n => { if (n && n.id) oldById[n.id] = n; });
       const manual = state.news.filter(n => !(n.id || "").startsWith("auto-"));
       const auto = items.filter(it => it && it.id && it.title).map(it => ({
         id: it.id, date: it.date || todayStr(), direction: it.direction || "综合",
         title: it.title, summary: it.summary || "", analysis: it.analysis || "",
-        source: it.source || "", sourceUrl: it.sourceUrl || "", createdAt: Date.now()
+        source: it.source || "", sourceUrl: it.sourceUrl || "",
+        learnedDates: (oldById[it.id] && oldById[it.id].learnedDates) || [],
+        createdAt: oldById[it.id] ? oldById[it.id].createdAt : Date.now()
       }));
       const merged = manual.concat(auto);
       // 无变化则不重复写入
