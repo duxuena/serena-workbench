@@ -636,11 +636,11 @@ h1, h2, h3, h4, p { margin: 0; }
 .panel-ico { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
 .panel-ico svg { width: 14px; height: 14px; }
 .panel-title .sub { font-size: 11px; font-weight: 500; color: var(--text-muted); }
-.focus-rings { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: center; align-content: center; flex: 1; }
-.focus-ring-item { display: flex; flex-direction: column; align-items: center; text-align: center; }
-.focus-ring-item .ring { width: 76px; height: 76px; }
-.focus-ring-label { font-size: 12.5px; font-weight: 650; margin-top: 2px; }
-.focus-ring-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 1px; }
+.focus-rings { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-items: center; align-content: center; flex: 1; }
+.focus-ring-item { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
+.focus-ring-item .ring { width: 62px; height: 62px; }
+.focus-ring-label { font-size: 11.5px; font-weight: 650; margin-top: 2px; white-space: nowrap; }
+.focus-ring-sub { font-size: 9.5px; color: var(--text-muted); margin-top: 1px; white-space: nowrap; }
 .chip-delta { font-style: normal; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
 .chip-delta.up { background: rgba(196,86,78,.1); color: #c4564e; }
 .chip-delta.down { background: rgba(63,138,103,.1); color: #3f8a67; }
