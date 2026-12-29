@@ -1,9 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
-  <rect width="192" height="192" rx="42" fill="#8b6fd1"/>
-  <g fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="42" y="42" width="44" height="44" rx="9"/>
-    <rect x="106" y="42" width="44" height="44" rx="9"/>
-    <rect x="42" y="106" width="44" height="44" rx="9"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0" stop-color="#ece5fb"/>
+      <stop offset="1" stop-color="#d5c7f3"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="42" fill="url(#bg)"/>
+  <g stroke="#3f3d47" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 尾巴 -->
+    <path d="M134 164 C160 166 170 146 161 134" fill="none" stroke-width="4.2"/>
+    <!-- 身体（圆润坐姿） -->
+    <path d="M60 176 C56 148 70 132 96 132 C122 132 136 148 132 176 Z" fill="#9b9b9f"/>
+    <!-- 前爪 -->
+    <ellipse cx="79" cy="170" rx="13" ry="8.5" fill="#aaaaae"/>
+    <ellipse cx="113" cy="170" rx="13" ry="8.5" fill="#aaaaae"/>
+    <!-- 头 + 宽三角耳一体 -->
+    <path d="M96 54 C82 54 70 58 62 64 L46 34 C41 25 33 30 36 40 L42 78 C36 94 42 120 62 132 C78 142 114 142 130 132 C150 120 156 94 150 78 L156 40 C159 30 151 25 146 34 L130 64 C122 58 110 54 96 54 Z" fill="#9b9b9f"/>
   </g>
-  <path d="M108 128l12 12 26-28" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 白色大圆眼（几乎相贴） -->
+  <circle cx="76" cy="98" r="21" fill="#ffffff" stroke="#3f3d47" stroke-width="3.6"/>
+  <circle cx="116" cy="98" r="21" fill="#ffffff" stroke="#3f3d47" stroke-width="3.6"/>
+  <!-- 腮红 -->
+  <g stroke="#e7a2b2" stroke-width="2.8" stroke-linecap="round" opacity="0.85">
+    <path d="M52 118 L59 115"/>
+    <path d="M54 123 L61 120"/>
+    <path d="M140 118 L133 115"/>
+    <path d="M138 123 L131 120"/>
+  </g>
+  <!-- 小鼻子与 w 嘴 -->
+  <path d="M92 118 L100 118 L96 123 Z" fill="#ffffff"/>
+  <path d="M96 123 L96 126 M96 126 Q92 131 88 127 M96 126 Q100 131 104 127" fill="none" stroke="#3f3d47" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
