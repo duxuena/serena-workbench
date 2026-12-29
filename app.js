@@ -1534,6 +1534,13 @@
     const openTodosYest = prevSnap ? prevSnap.openTodos : (openTodos.length + doneTodos - state.todos.filter(t => t.createdAt && toDateStr(new Date(t.createdAt)) === today).length);
     const dueYest = prevSnap ? prevSnap.due : state.reviewPool.filter(p => p.due && p.due <= yest).length;
     snapshotDailyStats(today, { openTodos: openTodos.length, checked: checkedToday, due, news: todayNews, learnedNews: todayNews });
+    // 圆环完成率：今日打卡 / 新闻学习 / 今日复习
+    const checkinRate = state.habits.length ? Math.round(checkedToday / state.habits.length * 100) : 0;
+    const todayAllNews = state.news.filter(n => n.date === today).length;
+    const newsDenom = Math.max(todayAllNews, todayNews);
+    const newsRate = newsDenom ? Math.round(todayNews / newsDenom * 100) : 0;
+    const reviewedToday = (state.reviewLog[today] || {}).total || 0;
+    const reviewRate = (reviewedToday + due) ? Math.round(reviewedToday / (reviewedToday + due) * 100) : 0;
     const hero = heroMessage(openTodos, checkedToday, due, state.habits.length);
 
     let h = '<div class="overview-hero">' +
@@ -1551,6 +1558,12 @@
             '<div class="focus-ring-label">今日待办</div><div class="focus-ring-sub">已完成 ' + doneTodos + ' / ' + state.todos.length + ' 项</div></div>' +
           '<div class="focus-ring-item">' + ringSvg(wk.rate, '#4a80b5') +
             '<div class="focus-ring-label">本周任务</div><div class="focus-ring-sub">已完成 ' + wk.done + ' / ' + wk.total + ' 项</div></div>' +
+          '<div class="focus-ring-item">' + ringSvg(checkinRate, '#3f8a67') +
+            '<div class="focus-ring-label">今日打卡</div><div class="focus-ring-sub">已打卡 ' + checkedToday + ' / ' + state.habits.length + ' 项</div></div>' +
+          '<div class="focus-ring-item">' + ringSvg(newsRate, '#c4853f') +
+            '<div class="focus-ring-label">新闻学习</div><div class="focus-ring-sub">已学习 ' + todayNews + ' / ' + newsDenom + ' 条</div></div>' +
+          '<div class="focus-ring-item">' + ringSvg(reviewRate, '#c4567a') +
+            '<div class="focus-ring-label">今日复习</div><div class="focus-ring-sub">已复习 ' + reviewedToday + ' / ' + (reviewedToday + due) + ' 条</div></div>' +
         '</div></div>' +
       '</div>';
 
