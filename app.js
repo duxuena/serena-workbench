@@ -99,7 +99,7 @@
       autoQuizDays: {},        // date -> 当天已生成的自动提问数量（每天针对 insight / 新闻生成轻量提问）
       remindEnabled: true,     // 是否开启提醒（重要日子 / 心情 / 睡眠）
       remindLog: {},           // date -> { day0:1, day1:..., mood:1, sleep:1 } 当天已提醒标记,避免重复
-      remindOpenedDate: "",    // 记录当天首次打开 APP 的日期，用于晨间睡眠提醒
+      remindOpenedDate: "",    // 记录当天早上 6 点后首次打开 APP 的日期，用于晨间睡眠提醒
       dailyStats: {}           // date -> { openTodos, checked, due, news } 供「较昨日」对比
     };
   }
@@ -495,6 +495,8 @@
   // 待办：归属开始日、截止日、跨度天数与进度
   function todoStart(t) { return t.startDate || (t.createdAt ? toDateStr(new Date(t.createdAt)) : todayStr()); }
   function todoEnd(t) { return t.date || todoStart(t); }
+  // 逾期未完成：截止日（或归属日）早于今天、且仍未勾选完成 → 前一天没做完、顺延到今天显示「未完成」
+  function todoMissed(t) { return !t.done && todoEnd(t) < todayStr(); }
   function todoSpan(t) {
     const s = todoStart(t), e = todoEnd(t);
     return Math.max(1, dayDiff(s, e) + 1);
@@ -771,12 +773,13 @@
       else if (days === 1) reminderKeyed("day1:" + m.id, "「" + m.title + "」明天就到啦", "距离「" + m.title + "」只剩 1 天，可以提前准备一下");
       else if (days === 3) reminderKeyed("day3:" + m.id, "「" + m.title + "」还有 3 天", "距离「" + m.title + "」还有 3 天，记得留意");
     });
-    // 每天早上第一次打开 APP：提醒记录昨晚睡眠
-    if (state.remindOpenedDate !== today) {
+    // 当天早上 6 点以后第一次打开 APP：提醒记录昨晚睡眠
+    // 6 点前打开不消费「当天首次打开」资格，也不提示；等 6~12 点首次打开才提醒
+    if (hour >= 6 && hour < 12 && state.remindOpenedDate !== today) {
       state.remindOpenedDate = today;
       markChanged();
       const hasSleep = state.journalLogs.some(l => l.date === today && l.sleepHours);
-      if (firstOpen && hour < 12 && !hasSleep) {
+      if (firstOpen && !hasSleep) {
         reminderKeyed("sleep", "记录昨晚的睡眠吧", "早上好，花几秒记一下昨晚睡了多久、睡得怎么样～");
       }
     }
@@ -875,12 +878,14 @@
   function renderTodos(el) {
     setHeader("待办清单", "按日历安排每一天，按优先级先把最重要的事做完");
     const openCount = state.todos.filter(t => !t.done).length;
+    const missedCount = state.todos.filter(todoMissed).length;
     const p0Count = state.todos.filter(t => todoPriority(t) === "P0" && !t.done).length;
     const p1Count = state.todos.filter(t => todoPriority(t) === "P1" && !t.done).length;
 
     el.innerHTML =
       '<div class="toolbar">' +
         '<span class="badge badge-accent">待完成 ' + openCount + '</span>' +
+        '<span class="badge badge-missed">未完成 ' + missedCount + '</span>' +
         (p0Count ? '<span class="badge badge-p0">P0 ' + p0Count + '</span>' : '') +
         (p1Count ? '<span class="badge badge-p1">P1 ' + p1Count + '</span>' : '') +
         '<div class="spacer"></div>' +
@@ -984,16 +989,16 @@
       h += '<div class="todo-list">';
       selItems.forEach(t => {
         const prog = todoProgress(t, sel);
-        const overdue = t.date && t.date < todayStr() && !t.done;
+        const missed = todoMissed(t);
         const meta = (prog.multi
           ? esc(todoStart(t).slice(5)) + ' 起 · 截止 ' + esc(todoEnd(t).slice(5)) + ' · 共 ' + prog.span + ' 天'
-          : (t.date ? '截止 ' + esc(t.date) : '未排期')) + (overdue ? ' · 已逾期' : '');
+          : (t.date ? '截止 ' + esc(t.date) : '未排期')) + (missed ? ' · 未完成' : '');
         const p = todoPriority(t);
-        h += '<div class="todo-row ' + (t.done ? "done" : "") + '">' +
+        h += '<div class="todo-row ' + (t.done ? "done" : "") + (missed ? " is-missed" : "") + '">' +
           '<button class="checkbox ' + (t.done ? "checked" : "") + '" data-action="toggle-todo" data-id="' + t.id + '">' + (t.done ? checkSvg() : "") + '</button>' +
           '<div class="todo-body">' +
-            '<div class="todo-title" data-action="edit-todo" data-id="' + t.id + '">' + esc(t.title) + '</div>' +
-            '<span class="todo-meta ' + (overdue ? "overdue" : "") + '">' + meta + '</span>' +
+            '<div class="todo-title" data-action="edit-todo" data-id="' + t.id + '">' + esc(t.title) + (missed ? '<span class="todo-missed-tag">未完成</span>' : '') + '</div>' +
+            '<span class="todo-meta ' + (missed ? "overdue" : "") + '">' + meta + '</span>' +
           '</div>' +
           todoRingSvg(prog, t.done) +
           '<button class="prio-badge prio-' + p + '" data-action="cycle-priority" data-id="' + t.id + '" title="当前 ' + p + '（' + PRIORITY_META[p].label + '），点击切换优先级">' + p + '</button>' +
@@ -2526,7 +2531,7 @@
       : "系统通知未授权（将使用应用内提醒）";
     h += '<div class="card settings-card">' +
       '<h3>日常提醒</h3>' +
-      '<div class="desc">重要日子当天上午 8 点、倒计时 1 天 / 3 天时提醒；每天晚上 10 点提醒记录心情；每天早上第一次打开提醒记录昨晚睡眠。需保持页面打开（或添加到主屏幕）才能按时弹出；开启系统通知后可在后台收到提醒。</div>' +
+      '<div class="desc">重要日子当天上午 8 点、倒计时 1 天 / 3 天时提醒；每天晚上 10 点提醒记录心情；每天早上 6 点后第一次打开提醒记录昨晚睡眠（6 点前打开不提示）。需保持页面打开（或添加到主屏幕）才能按时弹出；开启系统通知后可在后台收到提醒。</div>' +
       '<div class="status-box"><span class="sync-dot ' + (state.remindEnabled ? "synced" : "") + '"></span><span>' + (state.remindEnabled ? "提醒已开启" : "提醒已关闭") + ' · ' + notifyState + '</span></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         '<button class="btn btn-sm ' + (state.remindEnabled ? "btn-primary" : "") + '" data-action="toggle-remind">' + (state.remindEnabled ? "关闭提醒" : "开启提醒") + '</button>' +
