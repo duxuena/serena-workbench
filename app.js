@@ -1522,7 +1522,7 @@
     const dayTodos = todosOn(today);
     const doneTodosToday = dayTodos.filter(t => t.done).length;
     const todoRate = dayTodos.length ? Math.round(doneTodosToday / dayTodos.length * 100) : 0;
-    // 「本周任务」圆环按全部待办统计整体完成率（用户选定口径：清单里所有待办）
+    // 「本周待办」圆环按全部待办统计整体完成率（用户选定口径：清单里所有待办）
     const allTodoRate = state.todos.length ? Math.round(doneTodos / state.todos.length * 100) : 0;
     const checkedToday = state.habits.filter(h => (state.checkins[h.id] || {})[today]).length;
     const checkedYest = state.habits.filter(h => (state.checkins[h.id] || {})[yest]).length;
@@ -1561,7 +1561,7 @@
           '<div class="focus-ring-item">' + ringSvg(todoRate, '#8b6fd1') +
             '<div class="focus-ring-label">今日待办</div><div class="focus-ring-sub">已完成 ' + doneTodosToday + ' / ' + dayTodos.length + ' 项</div></div>' +
           '<div class="focus-ring-item">' + ringSvg(allTodoRate, '#4a80b5') +
-            '<div class="focus-ring-label">本周任务</div><div class="focus-ring-sub">已完成 ' + doneTodos + ' / ' + state.todos.length + ' 项</div></div>' +
+            '<div class="focus-ring-label">本周待办</div><div class="focus-ring-sub">已完成 ' + doneTodos + ' / ' + state.todos.length + ' 项</div></div>' +
           '<div class="focus-ring-item">' + ringSvg(checkinRate, '#3f8a67') +
             '<div class="focus-ring-label">今日打卡</div><div class="focus-ring-sub">已打卡 ' + checkedToday + ' / ' + state.habits.length + ' 项</div></div>' +
           '<div class="focus-ring-item">' + ringSvg(newsRate, '#c4853f') +
