@@ -3,15 +3,15 @@
    静态资源缓存，保证弱网/离线也能快速打开；
    跨域请求（Supabase 云同步）一律不拦截，始终走网络。
    ============================================================ */
-const CACHE = "wb-shell-20261230s23";
+const CACHE = "wb-shell-20261230s24";
 const CORE = [
   "./index.html",
-  "./app.js?v=20261230s23",
-  "./styles.css?v=20261230s23",
-  "./manifest.json?v=20261230s23",
-  "./app-icon-192.png?v=20261230s23",
-  "./app-icon-180.png?v=20261230s23",
-  "./app-icon-512.png?v=20261230s23",
+  "./app.js?v=20261230s24",
+  "./styles.css?v=20261230s24",
+  "./manifest.json?v=20261230s24",
+  "./app-icon-192.png?v=20261230s24",
+  "./app-icon-180.png?v=20261230s24",
+  "./app-icon-512.png?v=20261230s24",
   "./icon.svg"
 ];
 
