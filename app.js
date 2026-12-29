@@ -1155,8 +1155,7 @@
       h += '</div>';
     });
     el.innerHTML = h;
-    if (flash) {
-      const fid = ui.flashHabit;
+    if (ui.flashHabit) {
       setTimeout(() => {
         ui.flashHabit = null;
         document.querySelectorAll(".habit-card.just-checked").forEach(c => c.classList.remove("just-checked"));
@@ -3595,7 +3594,7 @@
   /* ---------- Daily news feed (written by automation) ---------- */
   async function loadNewsFeed() {
     try {
-      const res = await fetch("news-feed.json", { cache: "no-store" });
+      const res = await fetchWithTimeout("news-feed.json", { cache: "no-store" }, 8000);
       if (!res.ok) return;
       const feed = await res.json();
       const items = Array.isArray(feed) ? feed : (feed && feed.items) || [];
@@ -3637,6 +3636,9 @@
     }
     checkReminders(false);
   }, 60000);
-  // 先按 news-feed.json 刷新自动新闻，再执行云同步，确保推送的是最新条目
-  loadNewsFeed().then(() => { if (syncEnabled()) syncNow(false); });
+  // 云同步必须立即启动：新闻源较慢/失败时若等待它，云端数据会迟迟拉不回来。
+  // 新闻抓取独立异步进行，其 markChanged() 会在同步互斥锁内再触发一次同步，
+  // 保证最终推送的仍是最新条目，且 hasUserData 防护确保不会用空状态覆盖云端。
+  if (syncEnabled()) syncNow(false);
+  loadNewsFeed();
 })();
