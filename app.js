@@ -266,6 +266,18 @@
     return false;
   }
 
+  // 粗略衡量一份 state 中「真实用户数据」的规模，用于检测疑似数据丢失的推送
+  function dataWeight(s) {
+    if (!s || typeof s !== "object") return 0;
+    const lists = ["todos", "insights", "journalLogs", "periodRecords", "milestones",
+                   "inspirations", "retros", "reviewPool"];
+    let n = 0;
+    for (const k of lists) if (Array.isArray(s[k])) n += s[k].length;
+    if (s.checkins) for (const h in s.checkins) n += Object.keys(s.checkins[h] || {}).length;
+    if (s.reviewLog) n += Object.keys(s.reviewLog).length;
+    return n;
+  }
+
   function markChanged() {
     state.updatedAt = Date.now();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -380,6 +392,16 @@
         decision = "push";
       } else {
         decision = "none";
+      }
+
+      // 最后一道保险：本地数据量明显少于云端时，绝不推送覆盖云端完整数据。
+      // 典型场景：某台设备残留少量旧/空数据但时间戳更新，一点同步就把云端真数据冲掉。
+      if (decision === "push" && remoteState) {
+        const lw = dataWeight(state), rw = dataWeight(remoteState);
+        if (rw > 0 && lw < rw * 0.5 && (rw - lw) >= 4) {
+          decision = "pull";
+          console.warn("已阻止一次疑似数据丢失的推送，改为拉取云端数据：本地", lw, "云端", rw);
+        }
       }
 
       if (decision === "pull") {
