@@ -193,6 +193,7 @@
     moodStatMode: "year",      // 年度心情统计：year 按年 | month 按月
     openHeatmap: {},           // habitId -> bool，点击「近3周打卡记录」才展开
     pickingDuration: {},       // habitId -> bool，是否展开 4 个时长档位
+    expandedInsights: {},      // insightId -> bool，条目是否展开全部内容
     flashHabit: null           // 刚打卡的项目 id，用于播放动效
   };
 
@@ -228,7 +229,8 @@
   let syncStatus = "idle"; // idle | syncing | synced | error
   let syncMessage = "";
   let pushTimer = null;
-  let syncing = false;
+  let syncBusy = false;    // 整个同步周期（拉取→比对→推送）串行互斥
+  let syncQueued = false;  // 同步进行中又产生变更，结束后补跑一次
   let deferredInstallPrompt = null;
 
   function setSyncStatus(status, message) {
@@ -244,13 +246,34 @@
       : status === "error" ? "同步失败" : "云端已连接";
   }
 
+  // 判断一份 state 是否含有真实用户数据（区别于刚初始化的空默认状态）。
+  // 用于防止「新设备空数据覆盖云端真实数据」的灾难。
+  function hasUserData(s) {
+    if (!s || typeof s !== "object") return false;
+    // news 为自动抓取的每日新闻，不计入用户真实数据（否则新设备打开自动写新闻会误判为有数据）
+    const lists = ["todos", "insights", "journalLogs", "periodRecords", "milestones",
+                   "inspirations", "retros", "reviewPool"];
+    for (const k of lists) {
+      if (Array.isArray(s[k]) && s[k].length > 0) return true;
+    }
+    if (s.checkins && Object.keys(s.checkins).some(h => {
+      const m = s.checkins[h];
+      return m && Object.keys(m).length > 0;
+    })) return true;
+    if (s.reviewLog && Object.keys(s.reviewLog).length > 0) return true;
+    // 注意：dailyStats / remindLog / autoQuizDays 为每天打开自动生成的元数据，
+    // 不计入「用户真实数据」，否则新设备一打开就会被误判为有数据而推空壳覆盖云端。
+    return false;
+  }
+
   function markChanged() {
     state.updatedAt = Date.now();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     if (syncEnabled()) {
       setSyncStatus("syncing");
       clearTimeout(pushTimer);
-      pushTimer = setTimeout(() => pushState(), 700);
+      // 不直接 push，统一走 syncNow（先拉后比对），避免空/旧本地覆盖云端
+      pushTimer = setTimeout(() => syncNow(false), 700);
     }
   }
 
@@ -281,42 +304,46 @@
     return new Error(action + " HTTP " + res.status + (detail ? " · " + detail : "") + tip);
   }
 
+  // 带超时的 fetch，避免网络半开导致 syncBusy 永久卡死
+  async function fetchWithTimeout(url, opts, ms) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms || 15000);
+    try {
+      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error("网络超时，请稍后重试");
+      throw e;
+    } finally { clearTimeout(t); }
+  }
+
   async function pullState() {
     let res;
     try {
-      res = await fetch(
+      res = await fetchWithTimeout(
         config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
-        { headers: syncHeaders() }
+        { headers: syncHeaders() }, 15000
       );
     } catch (e) {
       throw new Error("网络无法连接 Supabase，请检查网络或项目是否已暂停");
     }
     if (!res.ok) throw await syncError(res, "拉取失败");
     const rows = await res.json();
-    return rows && rows.length ? rows[0] : null;
+    return rows && rows.length && rows[0].data ? rows[0] : null;
   }
 
+  // 仅在 syncNow 的互斥周期内调用；执行前二次校验，绝不推送空本地覆盖云端
   async function pushState() {
-    if (!syncEnabled() || syncing) return;
-    syncing = true;
-    try {
-      const res = await fetch(config.url + "/rest/v1/" + TABLE, {
-        method: "POST",
-        headers: Object.assign(syncHeaders(), { "Prefer": "resolution=merge-duplicates,return=minimal" }),
-        body: JSON.stringify({
-          space_code: config.space,
-          data: state,
-          updated_at: new Date().toISOString()
-        })
-      });
-      if (!res.ok) throw await syncError(res, "推送失败");
-      setSyncStatus("synced");
-    } catch (e) {
-      console.warn("云端推送失败", e);
-      setSyncStatus("error", e.message);
-    } finally {
-      syncing = false;
-    }
+    const res = await fetchWithTimeout(config.url + "/rest/v1/" + TABLE, {
+      method: "POST",
+      headers: Object.assign(syncHeaders(), { "Prefer": "resolution=merge-duplicates,return=minimal" }),
+      body: JSON.stringify({
+        space_code: config.space,
+        data: state,
+        updated_at: new Date().toISOString()
+      })
+    }, 15000);
+    if (!res.ok) throw await syncError(res, "推送失败");
+    setSyncStatus("synced");
   }
 
   async function syncNow(showToast) {
@@ -324,16 +351,43 @@
       if (showToast) toast("尚未配置云端同步，请先在「设置与同步」填写");
       return;
     }
-    if (syncing) return;
+    if (syncBusy) { syncQueued = true; return; }
+    syncBusy = true;
+    clearTimeout(pushTimer);
     setSyncStatus("syncing");
     try {
+      // 拉取失败（网络/权限）直接报错，绝不进入推送分支
       const remote = await pullState();
-      const remoteTs = (remote && remote.data && remote.data.updatedAt) || 0;
-      if (remote && remoteTs > (state.updatedAt || 0)) {
-        state = normalizeState(remote.data);
+      const remoteState = remote ? normalizeState(remote.data) : null;
+      const remoteTs = (remoteState && remoteState.updatedAt) || 0;
+      const localTs = state.updatedAt || 0;
+      const localHas = hasUserData(state);
+      const remoteHas = remoteState ? hasUserData(remoteState) : false;
+
+      let decision;
+      if (!remoteState) {
+        // 云端无该空间记录：仅当本地有真实数据时才首次推送，防推空
+        decision = localHas ? "push" : "none";
+      } else if (!localHas && remoteHas) {
+        // 关键防护：本地空、云端有数据 → 永远拉取，绝不用新设备空状态覆盖云端
+        decision = "pull";
+      } else if (localHas && !remoteHas) {
+        // 云端被清空/无有效数据、本地有数据 → 推送恢复
+        decision = "push";
+      } else if (remoteTs > localTs) {
+        decision = "pull";
+      } else if (localTs > remoteTs) {
+        decision = "push";
+      } else {
+        decision = "none";
+      }
+
+      if (decision === "pull") {
+        state = remoteState;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         render();
-      } else if (remoteTs < (state.updatedAt || 0) || !remote) {
+        setSyncStatus("synced");
+      } else if (decision === "push") {
         await pushState();
       } else {
         setSyncStatus("synced");
@@ -343,6 +397,12 @@
       console.warn("同步失败", e);
       setSyncStatus("error", e.message);
       if (showToast) toast("同步失败：" + e.message);
+    } finally {
+      syncBusy = false;
+      if (syncQueued) {
+        syncQueued = false;
+        setTimeout(() => syncNow(false), 60);
+      }
     }
   }
 
@@ -819,6 +879,20 @@
         '<text x="17" y="20" text-anchor="middle" font-size="9.5" font-weight="700" fill="' + color + '">' + prog.passed + '/' + prog.span + '</text>' +
       '</svg></span>';
   }
+  // 某一天的重要日子（自定义重要日子 + 默认节日），供待办日历视图标记
+  function dayMilestones(ds) {
+    const out = [];
+    (state.milestones || []).forEach(ms => {
+      if (ms.date === ds) out.push({ title: ms.title, color: ms.accent || "#c05d6b", isFestival: false });
+    });
+    const yr = Number(String(ds).slice(0, 4));
+    FESTIVALS.forEach(f => {
+      if ((state.hiddenFestivals || []).includes(f.key)) return;
+      if (festivalDate(f, yr) === ds) out.push({ title: f.name, color: f.color, isFestival: true });
+    });
+    return out;
+  }
+
   function renderTodoCalendar() {
     const y = ui.calYear, m = ui.calMonth;
     const first = new Date(y, m, 1);
@@ -851,8 +925,14 @@
         dots += '<span class="cal-dot ' + (t.done ? "done" : "prio-" + p.toLowerCase()) + '" title="' + p + '"></span>';
       });
       const preview = items.length ? esc(items[0].title) : "";
-      h += '<button class="' + cls + '" data-action="cal-select" data-date="' + ds + '">' +
+      const ms = dayMilestones(ds);
+      const msTag = ms.length
+        ? '<div class="cal-milestone" style="background:' + hexToRgba(ms[0].color, .14) + ';color:' + esc(ms[0].color) + '" title="' + esc(ms.map(x => x.title).join("、")) + '">' +
+            '<span class="cal-ms-ico">' + (ms[0].isFestival ? "✦" : "★") + '</span>' + esc(ms[0].title) + '</div>'
+        : "";
+      h += '<button class="' + cls + (ms.length ? " has-milestone" : "") + '" data-action="cal-select" data-date="' + ds + '">' +
         '<div class="cal-daynum"><span>' + d.getDate() + '</span>' + (items.length ? '<span class="badge badge-accent">' + items.length + '</span>' : '') + '</div>' +
+        msTag +
         '<div class="cal-dots">' + dots + '</div>' +
         (preview ? '<div class="cal-preview">' + preview + '</div>' : '') +
         '</button>';
@@ -867,6 +947,15 @@
       '<div class="cal-day-panel-title">当日待办 · ' + esc(sel) + ' ' + esc(weekdayCN(sel)) + (dayLabel ? ' <span class="badge badge-accent">' + dayLabel + '</span>' : '') + '</div>' +
       '<button class="btn btn-sm btn-primary" data-action="cal-add" data-date="' + sel + '">+ 添加当天待办</button>' +
       '</div>';
+    const selMs = dayMilestones(sel);
+    if (selMs.length) {
+      const diffDays = dayDiff(todayStr(), sel);
+      const countdown = diffDays === 0 ? "就是今天" : (diffDays > 0 ? "还有 " + diffDays + " 天" : "已过 " + Math.abs(diffDays) + " 天");
+      h += '<div class="cal-ms-banner">' + selMs.map(x =>
+        '<span class="cal-ms-chip" style="background:' + hexToRgba(x.color, .14) + ';color:' + esc(x.color) + '">' +
+        (x.isFestival ? "✦" : "★") + ' ' + esc(x.title) + '</span>').join("") +
+        '<span class="cal-ms-count">' + countdown + '</span></div>';
+    }
     if (!selItems.length) {
       h += '<div style="font-size:12.5px;color:var(--text-muted);padding:8px 2px;">这一天还没有安排</div>';
     } else {
@@ -1158,18 +1247,15 @@
       '<button class="btn btn-primary btn-sm insight-hero-add" data-action="add-insight">+ 记一条</button>' +
     '</div>';
 
-    h += '<div class="insight-layout">';
-    // 类别栏
-    h += '<div class="card cat-list">';
-    h += '<div class="cat-list-title">类别 <span>' + catCount + '</span></div>';
-    h += '<div class="cat-item ' + (ui.activeCat === "all" ? "active" : "") + '" data-action="cat-select" data-id="all" style="--cat-color:#8b6fd1">' +
+    // 类别 tab：上移为顶部一行
+    h += '<div class="insight-cats-bar">';
+    h += '<div class="cat-tab ' + (ui.activeCat === "all" ? "active" : "") + '" data-action="cat-select" data-id="all" style="--cat-color:#8b6fd1">' +
       '<span class="cat-ico">' + insightCatIcon("全部") + '</span>' +
       '<span class="cat-name">全部见解</span><span class="cat-count">' + total + '</span></div>';
-    h += '<div class="cat-divider"></div>';
     state.insightCategories.forEach(c => {
       const cnt = state.insights.filter(i => i.categoryId === c.id).length;
       const color = insightCatColor(c.id);
-      h += '<div class="cat-item ' + (ui.activeCat === c.id ? "active" : "") + '" data-action="cat-select" data-id="' + c.id + '" style="--cat-color:' + color + '">' +
+      h += '<div class="cat-tab ' + (ui.activeCat === c.id ? "active" : "") + '" data-action="cat-select" data-id="' + c.id + '" style="--cat-color:' + color + '">' +
         '<span class="cat-ico">' + insightCatIcon(c.name) + '</span>' +
         '<span class="cat-name">' + esc(c.name) + '</span><span class="cat-count">' + cnt + '</span>' +
         '<span class="cat-actions">' +
@@ -1178,7 +1264,7 @@
         '</span>' +
       '</div>';
     });
-    h += '<button class="cat-add" data-action="cat-add">+ 新增类别</button>';
+    h += '<button class="cat-add-tab" data-action="cat-add">+ 新增类别</button>';
     h += '</div>';
 
     // 主区域
@@ -1225,6 +1311,7 @@
       h += '<div class="card empty-state"><div class="empty-icon">✦</div><p>' +
         (ui.insightSearch ? "没有匹配的见解" : "这里还没有记录，点「记一条」开始积累吧") + '</p></div>';
     } else {
+      h += '<div class="insight-grid">';
       list.forEach(i => {
         const cat = catById(i.categoryId);
         const color = insightCatColor(i.categoryId);
@@ -1237,15 +1324,19 @@
         if (showCat) tags.push('<span class="insight-entry-cat" style="background:' + soft + ';color:' + color + '">' + insightCatIcon(cat.name) + esc(cat.name) + '</span>');
         // 一级类别也在场时用层级箭头连接，明确二级从属于一级
         if (showCluster) tags.push('<span class="insight-entry-cluster">' + (showCat ? '<span class="sep">›</span>' : '') + esc(clusterText) + '</span>');
-        h += '<div class="card insight-entry" style="--cat-color:' + color + ';--cat-soft:' + soft + '">' +
-          '<div class="insight-entry-head">' +
-            '<span class="insight-entry-badge">' + insightCatIcon((cat && cat.name) || "") + '</span>' +
-            '<div class="insight-entry-title">' + esc(i.title) + '</div>' +
-            '<div class="insight-entry-meta">' + esc(i.date || "") + '</div>' +
+        const expanded = !!ui.expandedInsights[i.id];
+        h += '<div class="card insight-entry' + (expanded ? " expanded" : "") + '" style="--cat-color:' + color + ';--cat-soft:' + soft + '">' +
+          '<div class="insight-entry-clip">' +
+            '<div class="insight-entry-head">' +
+              '<span class="insight-entry-badge">' + insightCatIcon((cat && cat.name) || "") + '</span>' +
+              '<div class="insight-entry-title">' + esc(i.title) + '</div>' +
+              '<div class="insight-entry-meta">' + esc(i.date || "") + '</div>' +
+            '</div>' +
+            (tags.length ? '<div class="insight-entry-tags">' + tags.join("") + '</div>' : '') +
+            (i.content ? '<div class="insight-entry-body">' + esc(i.content) + '</div>' : '') +
+            sourceHtml(i.source) +
           '</div>' +
-          (tags.length ? '<div class="insight-entry-tags">' + tags.join("") + '</div>' : '') +
-          (i.content ? '<div class="insight-entry-body">' + esc(i.content) + '</div>' : '') +
-          sourceHtml(i.source) +
+          '<button class="insight-expand-btn" data-action="insight-expand" data-id="' + i.id + '">' + (expanded ? "收起全部" : "点击全部") + '</button>' +
           '<div class="insight-entry-foot">' +
             '<button class="icon-btn" data-action="insight-to-review" data-id="' + i.id + '" title="加入复习池">' + reviewSvg() + '</button>' +
             '<button class="icon-btn" data-action="edit-insight" data-id="' + i.id + '" title="编辑">' + editSvg() + '</button>' +
@@ -1253,9 +1344,16 @@
           '</div>' +
         '</div>';
       });
+      h += '</div>';
     }
     h += '</div></div>';
     el.innerHTML = h;
+    // 测量每条卡片内容是否超出固定高度，仅对超出的未展开卡片显示「点击全部」按钮
+    el.querySelectorAll(".insight-entry").forEach(card => {
+      if (card.classList.contains("expanded")) { card.classList.add("has-more"); return; }
+      const clip = card.querySelector(".insight-entry-clip");
+      if (clip && clip.scrollHeight > clip.clientHeight + 2) card.classList.add("has-more");
+    });
   }
 
   /* ---------- Chart helpers ---------- */
@@ -2456,19 +2554,36 @@
       '<button type="button" class="prio-opt prio-' + p + (p === cur ? " active" : "") + '" data-action="pick-priority" data-priority="' + p + '">' +
         '<b>' + p + '</b><small>' + PRIORITY_META[p].label + '</small></button>'
     ).join("");
+    const startVal = todoStart(t);
+    // 新建时截止日期默认与开始日一致；编辑已有待办时保留原截止日期不动
+    const defaultDue = existing ? (t.date || "") : startVal;
     const body =
       '<div class="field"><label>事项内容</label><input class="input" id="dlgTitle" value="' + esc(t.title) + '" placeholder="要做什么？" /></div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
-        '<div class="field"><label>从哪天开始（归属日）</label><input class="input" type="date" id="dlgStartDate" value="' + esc(todoStart(t)) + '" /></div>' +
-        '<div class="field"><label>截止日期（可选）</label><input class="input" type="date" id="dlgDate" value="' + esc(t.date || "") + '" /></div>' +
+        '<div class="field"><label>从哪天开始（归属日）</label><input class="input" type="date" id="dlgStartDate" value="' + esc(startVal) + '" /></div>' +
+        '<div class="field"><label>截止日期（默认同开始日，可修改）</label><input class="input" type="date" id="dlgDate" value="' + esc(defaultDue) + '" /></div>' +
       '</div>' +
-      '<div class="field-hint" style="margin:-6px 0 12px">设置了截止日期后，从开始日到截止日每一天都会显示这条待办，并展示进度圆环，直到完成。</div>' +
+      '<div class="field-hint" style="margin:-6px 0 12px">截止日期默认与开始日相同，如需多天完成可手动延后；从开始日到截止日每一天都会显示这条待办，并展示进度圆环，直到完成。</div>' +
       '<div class="field"><label>优先级（P0 最高，由高到低排序）</label>' +
         '<input type="hidden" id="dlgPriority" value="' + cur + '" />' +
         '<div class="prio-picker">' + prioOpts + '</div></div>';
     openModal(existing ? "编辑待办" : "新建待办", body,
       '<button class="btn" data-action="close-modal">取消</button>' +
       '<button class="btn btn-primary" data-action="save-todo-dialog" data-id="' + (existing ? existing.id : "") + '">保存</button>');
+    // 改动开始日期时，若截止日期仍等于旧开始日（用户未手动改过截止日），则自动跟随
+    const sInp = document.getElementById("dlgStartDate");
+    const dInp = document.getElementById("dlgDate");
+    if (sInp && dInp) {
+      let lastStart = startVal;
+      let dueTouched = false;
+      dInp.addEventListener("input", () => { dueTouched = true; });
+      sInp.addEventListener("change", () => {
+        const s = sInp.value;
+        if (!s) return;
+        if (!dueTouched || dInp.value === lastStart || !dInp.value) dInp.value = s;
+        lastStart = s;
+      });
+    }
   }
 
   function habitDialog(existing, presetGroup) {
@@ -3011,6 +3126,10 @@
       return;
     }
     if (action === "cluster-select") { ui.activeCluster = el.dataset.cluster; render(); return; }
+    if (action === "insight-expand") {
+      ui.expandedInsights[id] = !ui.expandedInsights[id];
+      render(); return;
+    }
     if (action === "add-insight") {
       if (!state.insightCategories.length) { toast("请先新增一个类别"); return; }
       insightDialog(null); return;
