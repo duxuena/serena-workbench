@@ -495,8 +495,9 @@
   // 待办：归属开始日、截止日、跨度天数与进度
   function todoStart(t) { return t.startDate || (t.createdAt ? toDateStr(new Date(t.createdAt)) : todayStr()); }
   function todoEnd(t) { return t.date || todoStart(t); }
-  // 逾期未完成：截止日（或归属日）早于今天、且仍未勾选完成 → 前一天没做完、顺延到今天显示「未完成」
-  function todoMissed(t) { return !t.done && todoEnd(t) < todayStr(); }
+  // 前一天没完成：任务开始日早于今天（含跨越多天的任务）、且至今仍未勾选完成
+  // 只要这一天（或跨天任务里的某一天）已经过去而任务仍未完成，次日就显示「未完成」
+  function todoMissed(t) { return !t.done && todoStart(t) < todayStr(); }
   function todoSpan(t) {
     const s = todoStart(t), e = todoEnd(t);
     return Math.max(1, dayDiff(s, e) + 1);
@@ -986,7 +987,7 @@
     if (!selItems.length) {
       h += '<div style="font-size:12.5px;color:var(--text-muted);padding:8px 2px;">这一天还没有安排</div>';
     } else {
-      h += '<div class="todo-list">';
+      h += '<div class="todo-list todo-grid">';
       selItems.forEach(t => {
         const prog = todoProgress(t, sel);
         const missed = todoMissed(t);
@@ -1140,7 +1141,7 @@
         const picking = !!ui.pickingDuration[habit.id];
         const heatOpen = !!ui.openHeatmap[habit.id];
         const flash = ui.flashHabit === habit.id;
-        h += '<div class="card habit-card' + (flash ? " just-checked" : "") + (done ? " is-done" : "") + (picking ? " is-picking" : "") + '" style="--habit-color:' + esc(habit.color) + '">' +
+        h += '<div class="card habit-card' + (flash ? " just-checked" : "") + (done ? " is-done" : "") + (picking ? " is-picking" : "") + '" style="--habit-color:' + esc(habit.color) + ';--habit-soft:' + hexToRgba(habit.color, .14) + ';--habit-deep:' + lerpHex(habit.color, "#2b2638", .3) + '">' +
           '<div class="habit-top">' +
             habitItemIcon(habit.name, usedIcons) +
             '<span class="habit-name">' + esc(habit.name) + '</span>' +
@@ -1926,8 +1927,13 @@
 
     if (!logs.length) return h + '<div class="card empty-state"><div class="empty-icon">✿</div><p>记录一下今天的状态、心情和碎碎念吧</p><button class="btn btn-primary btn-sm" data-action="add-journal">+ 记第一笔</button></div>';
 
-    h += '<div class="mood-timeline">';
-    logs.forEach(l => {
+    // 每行两条记录，中间以曲线路线图串起表情节点
+    function moodNodeOf(l) {
+      const mo = MOODS.find(x => x[0] === l.mood);
+      const mc = l.mood ? moodColor(l.mood) : "#c4bed4";
+      return '<div class="mood-node" style="background:' + mc + '" title="' + esc(moodLabel(l.mood) || "未记心情") + '">' + (mo ? mo[2] : "·") + '</div>';
+    }
+    function moodCardOf(l) {
       const d = parseDate(l.date || todayStr());
       const dayNum = String(d.getDate()).padStart(2, "0");
       const ym = d.getFullYear() + "年" + (d.getMonth() + 1) + "月";
@@ -1949,23 +1955,34 @@
       if (l.sleepQuality) tags.push('<span class="jtag sleep">' + jtagIcon("sleep") + esc(l.sleepQuality) + '</span>');
       if (l.illness) tags.push('<span class="jtag illness">' + jtagIcon("illness") + '生病：' + esc(l.illness) + '</span>');
       if (l.period) tags.push('<span class="jtag period">' + jtagIcon("period") + '生理期</span>');
-      h += '<div class="mood-entry" style="--entry-color:' + mc + ';--entry-soft:' + soft + ';--entry-deep:' + deep + '">' +
-        '<div class="mood-node" style="background:' + mc + '">' + (mo ? mo[2] : "·") + '</div>' +
-        '<div class="mood-card">' +
-          '<div class="mood-entry-head">' +
-            '<div class="mood-entry-date"><span class="mood-day">' + dayNum + '</span>' +
-              '<div class="mood-day-meta"><div class="mood-day-wk">' + esc(wk + timeStr) + '</div><div class="mood-ym">' + esc(ym) + '</div></div></div>' +
-            '<div class="spacer"></div>' + moodBadge +
-            '<div class="mood-entry-actions">' +
-              '<button class="icon-btn" data-action="edit-journal" data-id="' + l.id + '" title="编辑">' + editSvg() + '</button>' +
-              '<button class="icon-btn danger" data-action="delete-journal" data-id="' + l.id + '" title="删除">' + trashSvg() + '</button>' +
-            '</div>' +
+      return '<div class="mood-card" style="--entry-color:' + mc + ';--entry-soft:' + soft + ';--entry-deep:' + deep + '">' +
+        '<div class="mood-entry-head">' +
+          '<span class="mood-card-face" style="background:' + mc + '">' + (mo ? mo[2] : "·") + '</span>' +
+          '<div class="mood-entry-date"><span class="mood-day">' + dayNum + '</span>' +
+            '<div class="mood-day-meta"><div class="mood-day-wk">' + esc(wk + timeStr) + '</div><div class="mood-ym">' + esc(ym) + '</div></div></div>' +
+          '<div class="spacer"></div>' + moodBadge +
+          '<div class="mood-entry-actions">' +
+            '<button class="icon-btn" data-action="edit-journal" data-id="' + l.id + '" title="编辑">' + editSvg() + '</button>' +
+            '<button class="icon-btn danger" data-action="delete-journal" data-id="' + l.id + '" title="删除">' + trashSvg() + '</button>' +
           '</div>' +
-          (l.note ? '<div class="mood-entry-note">' + esc(l.note) + '</div>' : '<div class="mood-entry-note placeholder">这一天没有留下碎碎念…</div>') +
-          (tags.length ? '<div class="journal-log-tags">' + tags.join("") + '</div>' : '') +
         '</div>' +
+        (l.note ? '<div class="mood-entry-note">' + esc(l.note) + '</div>' : '<div class="mood-entry-note placeholder">这一天没有留下碎碎念…</div>') +
+        (tags.length ? '<div class="journal-log-tags">' + tags.join("") + '</div>' : '') +
       '</div>';
-    });
+    }
+    h += '<div class="mood-timeline">';
+    for (let g = 0; g < logs.length; g += 2) {
+      const l1 = logs[g], l2 = logs[g + 1];
+      const curve = '<div class="mood-curve">' +
+        '<svg class="mood-curve-svg" viewBox="0 0 56 200" preserveAspectRatio="none" aria-hidden="true">' +
+          '<path d="M28 0 C 6 40, 50 70, 28 100 C 6 130, 50 160, 28 200" fill="none" stroke="var(--accent-border)" stroke-width="2.4" stroke-linecap="round"/>' +
+        '</svg>' +
+        '<div class="mood-curve-nodes">' + moodNodeOf(l1) + (l2 ? moodNodeOf(l2) : '') + '</div>' +
+      '</div>';
+      h += '<div class="mood-row' + (l2 ? '' : ' is-single') + '">' +
+        moodCardOf(l1) + curve + (l2 ? moodCardOf(l2) : '<div class="mood-card-spacer"></div>') +
+      '</div>';
+    }
     h += '</div>' +
       '<button class="mood-fab" data-action="add-journal" title="记一笔">+</button>';
     return h;
