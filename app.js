@@ -530,7 +530,7 @@
     if (msg.indexOf("超时") >= 0) return "连接 " + p + " 超时（网络较慢，已自动重试多次），请检查网络后点「立即同步」";
     return isGitee()
       ? "网络无法连接 " + p + "（请检查本机网络，已自动重试）"
-      : "网络无法连接 " + p + "（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
+      : "网络无法连接 Supabase（海外服务器，国内直连常不稳定）。请在「设置与同步」切换到「国内云 · Gitee 私有仓库」，免 VPN 即可同步";
   }
 
   // ---------- Gitee 私有仓库：Contents API（UTF-8 base64，sha 乐观锁） ----------
@@ -736,9 +736,10 @@
   async function readSupabaseBaseline(cfg) {
     const headers = { "apikey": cfg.key, "Content-Type": "application/json" };
     if (/^eyJ/.test(cfg.key)) headers["Authorization"] = "Bearer " + cfg.key;
+    // 仅用于迁移时补取旧基线；国内连不上 Supabase 时快速失败，避免切换被拖慢 30+ 秒
     const res = await fetchWithTimeout(
       cfg.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(cfg.space) + "&select=data,updated_at",
-      { headers: headers }, 12000, 2
+      { headers: headers }, 4000, 0
     );
     if (!res.ok) return null;
     const rows = await res.json();
@@ -2924,11 +2925,12 @@
       '<div class="desc">改动后自动同步，无需手动点。推荐使用「国内云（Gitee 私有仓库）」，国内网络直连、不用挂 VPN，数据只存在你自己的私有仓库里；手机和电脑填同一套配置即可共享数据。</div>' +
       '<div class="status-box"><span class="sync-dot ' + (syncEnabled() ? (syncStatus === "synced" ? "synced" : syncStatus === "error" ? "error" : "syncing") : "") + '"></span><span>' + statusText + '</span></div>' +
       '<div class="backend-switch" style="display:flex;gap:8px;margin:10px 0 6px;flex-wrap:wrap">' +
-        '<button type="button" class="backend-opt ' + (isGitee() ? "active" : "") + '" data-action="switch-view" data-view="gt">国内云 · Gitee 私有仓库（推荐·免 VPN）</button>' +
-        '<button type="button" class="backend-opt ' + (!isGitee() ? "active" : "") + '" data-action="switch-view" data-view="sb">海外云 · Supabase</button>' +
+        '<button type="button" class="backend-opt ' + ((ui.syncBackendView || "gt") === "gt" ? "active" : "") + '" data-action="switch-view" data-view="gt">国内云 · Gitee 私有仓库（推荐·免 VPN）</button>' +
+        '<button type="button" class="backend-opt ' + (ui.syncBackendView === "sb" ? "active" : "") + '" data-action="switch-view" data-view="sb">海外云 · Supabase</button>' +
       '</div>';
 
-    const view = ui.syncBackendView || (isGitee() ? "gt" : "sb");
+    // 默认始终展示 Gitee 国内云表单：手机/电脑首次打开设置页即可直接填写，不会被 Supabase 报错误导
+    const view = ui.syncBackendView || "gt";
     if (view === "gt") {
       h += '<form id="gtForm">' +
         '<div class="field"><label>Gitee 用户名 / 组织（仓库所有者）</label><input class="input" name="giteeOwner" placeholder="例如：duxuena" value="' + esc(config.giteeOwner) + '" required />' +
