@@ -338,6 +338,115 @@
     return n;
   }
 
+  // 按 id 合并多个数组：并集去重，同 id 取创建/添加时间较新的一份，
+  // 并合并 learnedDates / history 等追加型数组，绝不丢任一端的新增条目。
+  function mergeArrById(...lists) {
+    const m = new Map();
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const key = String(item.id);
+        const prev = m.get(key);
+        if (!prev) { m.set(key, Object.assign({}, item)); continue; }
+        const pt = Number(prev.createdAt || prev.addedAt || prev.date || 0);
+        const it = Number(item.createdAt || item.addedAt || item.date || 0);
+        const win = it >= pt ? item : prev;
+        const lose = it >= pt ? prev : item;
+        const merged = Object.assign({}, win);
+        if (Array.isArray(win.learnedDates) || Array.isArray(lose.learnedDates)) {
+          merged.learnedDates = Array.from(new Set((win.learnedDates || []).concat(lose.learnedDates || [])));
+        }
+        if (Array.isArray(win.history) || Array.isArray(lose.history)) {
+          const seen = new Set((win.history || []).map(h => JSON.stringify(h)));
+          merged.history = (win.history || []).concat((lose.history || []).filter(h => !seen.has(JSON.stringify(h))));
+        }
+        m.set(key, merged);
+      }
+    }
+    return Array.from(m.values());
+  }
+  // 合并打卡表 { habitId: { date: duration } }：按日期取并集，任一端的新打卡都保留
+  function mergeCheckins(...maps) {
+    const out = {};
+    for (const mp of maps) {
+      if (!mp || typeof mp !== "object") continue;
+      for (const hid in mp) {
+        const dayMap = mp[hid];
+        if (!dayMap || typeof dayMap !== "object") continue;
+        if (!out[hid]) out[hid] = {};
+        for (const ds in dayMap) {
+          const v = dayMap[ds];
+          if (v !== undefined && v !== null && v !== "") out[hid][ds] = v;
+        }
+      }
+    }
+    return out;
+  }
+  // 合并「日期 -> 对象」字典（reviewLog / remindLog / dailyStats）：同日期字段互补合并
+  function mergeDateMap(...maps) {
+    const out = {};
+    for (const mp of maps) {
+      if (!mp || typeof mp !== "object") continue;
+      for (const ds in mp) {
+        const v = mp[ds];
+        if (!v || typeof v !== "object") continue;
+        out[ds] = Object.assign({}, out[ds] || {}, v);
+      }
+    }
+    return out;
+  }
+  // 合并「日期 -> 数字」字典（autoQuizDays）：同日期取较大值
+  function mergeDateNum(...maps) {
+    const out = {};
+    for (const mp of maps) {
+      if (!mp || typeof mp !== "object") continue;
+      for (const ds in mp) out[ds] = Math.max(Number(out[ds]) || 0, Number(mp[ds]) || 0);
+    }
+    return out;
+  }
+  // 全字段并集合并多份 state：用于一键迁移，保证手机端与云端各自的新增一条不丢。
+  // 冲突时以 updatedAt 较新的一份为主配置，其余追加型数据一律取并集。
+  function mergeStates(...statesList) {
+    const valid = statesList.filter(s => s && typeof s === "object").map(s => normalizeState(JSON.parse(JSON.stringify(s))));
+    if (!valid.length) return defaultState();
+    const primary = valid.reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0)) ? b : a, valid[0]);
+    const out = Object.assign({}, primary);
+    const idLists = ["todos", "habits", "insightCategories", "insights", "journalLogs",
+                     "periodRecords", "milestones", "inspirations", "retros", "reviewPool", "news"];
+    for (const k of idLists) out[k] = mergeArrById(...valid.map(s => s[k]));
+    out.hiddenFestivals = Array.from(new Set(valid.reduce((acc, s) => acc.concat(s.hiddenFestivals || []), [])));
+    out.checkins = mergeCheckins(...valid.map(s => s.checkins));
+    out.reviewLog = mergeDateMap(...valid.map(s => s.reviewLog));
+    out.remindLog = mergeDateMap(...valid.map(s => s.remindLog));
+    out.dailyStats = mergeDateMap(...valid.map(s => s.dailyStats));
+    out.autoQuizDays = mergeDateNum(...valid.map(s => s.autoQuizDays));
+    out.periodConfig = Object.assign({}, primary.periodConfig || { cycleLen: 28, periodLen: 5 });
+    // AI Key：优先取非空的那份，绝不用空配置抹掉云端已保存的 Key
+    const aiWithKey = valid.find(s => s.aiConfig && s.aiConfig.key) || primary;
+    out.aiConfig = Object.assign({ url: "", key: "", model: "" }, aiWithKey.aiConfig || {});
+    out.updatedAt = Math.max(...valid.map(s => Number(s.updatedAt) || 0));
+    return normalizeState(out);
+  }
+  // 检测本地是否含有云端完全不存在的新增条目（含待办/见解/手记/打卡日期等）。
+  // 用于日常同步拉取前判断：若本地有独有新增，绝不直接覆盖，必须先合并。
+  function hasLocalOnlyData(local, remote) {
+    if (!local || !remote) return false;
+    const idLists = ["todos", "insights", "journalLogs", "periodRecords", "milestones",
+                     "inspirations", "retros", "reviewPool", "habits", "insightCategories"];
+    for (const k of idLists) {
+      const rIds = new Set((remote[k] || []).map(x => String(x && x.id)));
+      if ((local[k] || []).some(x => x && !rIds.has(String(x.id)))) return true;
+    }
+    if (local.checkins) {
+      for (const hid in local.checkins) {
+        const rm = remote.checkins && remote.checkins[hid] || {};
+        if (Object.keys(local.checkins[hid] || {}).some(ds => !(ds in rm))) return true;
+      }
+    }
+    return false;
+  }
+
   function markChanged() {
     state.updatedAt = Date.now();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -570,12 +679,30 @@
       }
 
       if (decision === "pull") {
-        state = remoteState;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        applyAiConfigFromState(); // 云端拉取后回填 AI Key，换设备/重装自动恢复
-        render();
-        setSyncStatus("synced");
+        // 防覆盖铁律升级：若本地有云端没有的新增条目（如手机刚记的打卡/insight），
+        // 绝不直接覆盖，先把本地与云端并集合并再推送，保证两边新增一条不丢。
+        if (localHas && remoteHas && hasLocalOnlyData(state, remoteState)) {
+          state = mergeStates(state, remoteState);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          applyAiConfigFromState();
+          render();
+          await pushState();
+          console.warn("检测到本地独有新增，已合并本地与云端并同步，未覆盖本地数据");
+        } else {
+          state = remoteState;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          applyAiConfigFromState(); // 云端拉取后回填 AI Key，换设备/重装自动恢复
+          render();
+          setSyncStatus("synced");
+        }
       } else if (decision === "push") {
+        // 对称保护：若云端有本地没有的新增条目，先合并再推送，避免反向覆盖云端
+        if (remoteState && remoteHas && hasLocalOnlyData(remoteState, state)) {
+          state = mergeStates(state, remoteState);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          applyAiConfigFromState();
+          render();
+        }
         await pushState();
       } else {
         setSyncStatus("synced");
@@ -619,8 +746,9 @@
   }
 
   // 一键切换到 Gitee 私有仓库并迁移数据：
-  // 收集「本机 + Supabase 云端 + Gitee 云端」三份数据，取最完整的一份写入 Gitee，
-  // 保证手机端尚未同步的新数据也不会丢。成功后切换 provider，之后自动同步全部走国内直连。
+  // 收集「本机 + Supabase 云端 + Gitee 云端」三份数据，做全字段并集合并后写入 Gitee，
+  // 保证手机端尚未同步的新增与云端数据都一条不丢（绝不二选一覆盖）。成功后切换 provider，
+  // 之后自动同步全部走国内直连。
   async function switchToGitee(owner, repo, token, branch, path) {
     const prevConfig = Object.assign({}, config);
     const candidates = [];
@@ -642,16 +770,13 @@
       if (f.data && hasUserData(f.data)) candidates.push(normalizeState(f.data));
     } catch (e) { console.warn("迁移读取 Gitee 失败（将作为新空间初始化）", e); }
 
-    // 取最完整的一份；数据量相同时取时间戳较新的
-    candidates.sort((a, b) => {
-      const d = dataWeight(b) - dataWeight(a);
-      if (d !== 0) return d;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
-    const best = candidates.length ? candidates[0] : state;
+    // 全部并集合并：手机端新增 + 云端数据都保留，谁也不覆盖谁
+    const merged = candidates.length ? mergeStates(...candidates) : state;
+    const localWeight = dataWeight(state);
+    const mergedWeight = dataWeight(merged);
 
     try {
-      state = best;
+      state = merged;
       applyAiConfigToState();
       await pushState();
       saveConfig();
@@ -659,7 +784,7 @@
       markSyncOk();
       render();
       setSyncStatus("synced");
-      return { ok: true, weight: dataWeight(best) };
+      return { ok: true, weight: mergedWeight, localWeight: localWeight, gained: mergedWeight - localWeight };
     } catch (e) {
       // 推送失败则回滚配置，避免卡在半切换状态；本机数据未动
       config = prevConfig;
@@ -669,7 +794,7 @@
     }
   }
 
-  // 切回 Supabase（保留回退能力），同样取最完整数据写入 Supabase
+  // 切回 Supabase（保留回退能力），同样全字段并集合并后写入 Supabase
   async function switchToSupabase() {
     const prevConfig = Object.assign({}, config);
     const candidates = [];
@@ -684,15 +809,10 @@
         if (f.data && hasUserData(f.data)) candidates.push(normalizeState(f.data));
       } catch (e) { console.warn("切回时读取 Gitee 失败", e); }
     }
-    candidates.sort((a, b) => {
-      const d = dataWeight(b) - dataWeight(a);
-      if (d !== 0) return d;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
-    const best = candidates.length ? candidates[0] : state;
+    const merged = candidates.length ? mergeStates(...candidates) : state;
     config.provider = "supabase";
     try {
-      state = best;
+      state = merged;
       applyAiConfigToState();
       await pushState();
       saveConfig();
@@ -2828,7 +2948,7 @@
           '<button type="button" class="btn" data-action="sync-now">立即同步</button>' +
         '</div>' +
       '</form>' +
-      '<div class="notice">切换时会自动把现有 Supabase 云端 + 本机数据（含尚未同步的记录）完整迁移到你的 Gitee 私有仓库，一份不丢。之后手机/电脑都填同一套用户名、仓库名、私人令牌，即可免 VPN 自动同步。以后无论换手机、重装还是换电脑，只要填这套信息就能找回全部数据。</div>' +
+      '<div class="notice">切换时采用<b>并集合并</b>：把本机（含手机端尚未同步的新增）、Supabase 云端、Gitee 云端三方数据按条目合并，<b>谁也不覆盖谁、一份不丢</b>，绝不会把手机上的新记录冲掉。合并后写入你的 Gitee 私有仓库，之后手机/电脑填同一套用户名、仓库名、私人令牌，即可免 VPN 自动同步。以后无论换手机、重装还是换电脑，只要填这套信息就能找回全部数据。</div>' +
       '<details class="sql-details"><summary>首次使用：如何开通 Gitee 私有仓库并生成令牌</summary>' +
       '<div class="lc-guide">' +
         '<div>1. 打开 <b>gitee.com</b> 注册账号（手机号即可，免费，国内直连无需 VPN）。</div>' +
@@ -3952,7 +4072,7 @@
           const r = await switchToGitee(owner, repo, token, branch, path);
           ui.syncBackendView = "gt";
           render();
-          toast("已切换到 Gitee 私有仓库并迁移完成（" + r.weight + " 条数据），以后免 VPN 自动同步");
+          toast("已合并本机与云端数据并切换到国内云（共 " + r.weight + " 条，原有记录全部保留），以后免 VPN 自动同步");
         } catch (err) { toast("切换失败：" + err.message); }
       }
     }
