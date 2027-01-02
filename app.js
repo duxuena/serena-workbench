@@ -100,7 +100,8 @@
       remindEnabled: true,     // 是否开启提醒（重要日子 / 心情 / 睡眠）
       remindLog: {},           // date -> { day0:1, day1:..., mood:1, sleep:1 } 当天已提醒标记,避免重复
       remindOpenedDate: "",    // 记录当天早上 6 点后首次打开 APP 的日期，用于晨间睡眠提醒
-      dailyStats: {}           // date -> { openTodos, checked, due, news } 供「较昨日」对比
+      dailyStats: {},          // date -> { openTodos, checked, due, news } 供「较昨日」对比
+      aiConfig: { url: "", key: "", model: "" } // AI 复习点评配置，随云端同步，免每台设备重复输入
     };
   }
 
@@ -128,6 +129,7 @@
     s.remindLog = s.remindLog || {};
     s.remindOpenedDate = s.remindOpenedDate || "";
     s.dailyStats = s.dailyStats || {};
+    s.aiConfig = s.aiConfig || { url: "", key: "", model: "" };
     // 兼容旧版打卡时长档位
     Object.keys(s.checkins).forEach(hid => {
       const map = s.checkins[hid] || {};
@@ -170,6 +172,14 @@
 
   let state = loadState();
   let config = loadConfig();
+  applyAiConfigFromState(); // 启动即从 state（含云端同步来的）恢复 AI Key
+  // 升级兼容：旧版本把 Key 只存在 config（localStorage）里，state 尚无 aiConfig，
+  // 首次启动时并入 state 并触发一次同步，从此云端也有备份
+  if (config.aiKey && !state.aiConfig.key) {
+    applyAiConfigToState();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (syncEnabled()) markChanged();
+  }
   const ui = {
     view: "todos",
     calYear: new Date().getFullYear(),
@@ -225,6 +235,23 @@
   function saveConfig() { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); }
   function syncEnabled() { return !!(config.url && config.key && config.space); }
   function aiEnabled() { return !!(config.aiKey && config.aiUrl); }
+
+  // AI 配置随云端 state 同步：一次输入，所有设备/重装后自动恢复，无需每天重输。
+  // 从 state.aiConfig 回填到运行时 config（仅当云端/本地 state 有值时覆盖，避免空值清空已有 Key）。
+  function applyAiConfigFromState() {
+    const ac = state && state.aiConfig;
+    if (!ac || !ac.key) return;
+    let changed = false;
+    if (config.aiUrl !== (ac.url || "")) { config.aiUrl = ac.url || ""; changed = true; }
+    if (config.aiKey !== (ac.key || "")) { config.aiKey = ac.key || ""; changed = true; }
+    if (config.aiModel !== (ac.model || "")) { config.aiModel = ac.model || ""; changed = true; }
+    if (changed) saveConfig();
+  }
+  // 把运行时 config 的 AI 字段写入 state，确保随推送一起保存到云端
+  function applyAiConfigToState() {
+    if (!state) return;
+    state.aiConfig = { url: config.aiUrl || "", key: config.aiKey || "", model: config.aiModel || "" };
+  }
 
   /* ---------- Persistence & Sync ---------- */
   let syncStatus = "idle"; // idle | syncing | synced | error
@@ -317,16 +344,36 @@
     return new Error(action + " HTTP " + res.status + (detail ? " · " + detail : "") + tip);
   }
 
-  // 带超时的 fetch，避免网络半开导致 syncBusy 永久卡死
-  async function fetchWithTimeout(url, opts, ms) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), ms || 15000);
-    try {
-      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
-    } catch (e) {
-      if (e && e.name === "AbortError") throw new Error("网络超时，请稍后重试");
-      throw e;
-    } finally { clearTimeout(t); }
+  // 带超时与自动重试的 fetch：
+  // 网络半开/偶发抖动时重试，避免一次波动就报「无法连接」；同时避免 syncBusy 永久卡死。
+  // 仅对网络类错误（超时/断连）重试，HTTP 4xx/5xx 不重试（立刻交由 syncError 给出准确提示）。
+  async function fetchWithTimeout(url, opts, ms, retries) {
+    const tries = (retries == null ? 2 : retries) + 1; // 默认最多 3 次尝试
+    let lastErr = null;
+    for (let i = 0; i < tries; i++) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), ms || 12000);
+      try {
+        return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+      } catch (e) {
+        if (e && e.name === "AbortError") lastErr = new Error("网络超时，请稍后重试");
+        else lastErr = e;
+        if (i < tries - 1) {
+          // 短暂退避后再试，越往后间隔越长
+          await new Promise(r => setTimeout(r, 600 * (i + 1)));
+          continue;
+        }
+        throw lastErr;
+      } finally { clearTimeout(t); }
+    }
+    throw lastErr;
+  }
+
+  // 区分网络错误的具体原因，便于用户判断是本机网络/代理问题还是服务端问题
+  function networkFailMessage(e) {
+    const msg = (e && e.message) || "";
+    if (msg.indexOf("超时") >= 0) return "连接 Supabase 超时（网络较慢或代理不稳定，已重试多次），请检查网络后点「立即同步」";
+    return "网络无法连接 Supabase（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
   }
 
   async function pullState() {
@@ -334,10 +381,10 @@
     try {
       res = await fetchWithTimeout(
         config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
-        { headers: syncHeaders() }, 15000
+        { headers: syncHeaders() }, 12000, 2
       );
     } catch (e) {
-      throw new Error("网络无法连接 Supabase，请检查网络或项目是否已暂停");
+      throw new Error(networkFailMessage(e));
     }
     if (!res.ok) throw await syncError(res, "拉取失败");
     const rows = await res.json();
@@ -346,6 +393,7 @@
 
   // 仅在 syncNow 的互斥周期内调用；执行前二次校验，绝不推送空本地覆盖云端
   async function pushState() {
+    applyAiConfigToState(); // 推送前把本机 AI 配置并入 state，一并同步到云端
     const res = await fetchWithTimeout(config.url + "/rest/v1/" + TABLE, {
       method: "POST",
       headers: Object.assign(syncHeaders(), { "Prefer": "resolution=merge-duplicates,return=minimal" }),
@@ -354,7 +402,7 @@
         data: state,
         updated_at: new Date().toISOString()
       })
-    }, 15000);
+    }, 12000, 2);
     if (!res.ok) throw await syncError(res, "推送失败");
     setSyncStatus("synced");
   }
@@ -408,6 +456,7 @@
       if (decision === "pull") {
         state = remoteState;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        applyAiConfigFromState(); // 云端拉取后回填 AI Key，换设备/重装自动恢复
         render();
         setSyncStatus("synced");
       } else if (decision === "push") {
@@ -429,10 +478,13 @@
     }
   }
 
-  // 定时轮询 & 回到前台时同步
+  // 定时轮询 & 回到前台 / 网络恢复时同步
   setInterval(() => { if (syncEnabled() && document.visibilityState === "visible") syncNow(false); }, 25000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && syncEnabled()) syncNow(false);
+  });
+  window.addEventListener("online", () => {
+    if (syncEnabled()) syncNow(false);
   });
   window.addEventListener("storage", (e) => {
     if (e.key === STORAGE_KEY) { state = loadState(); render(); }
@@ -2510,7 +2562,8 @@
     setHeader("设置与同步", "让手机和电脑共享同一份历史数据");
     const statusText = !syncEnabled() ? "当前仅保存在这台设备的浏览器里，尚未开启云端同步。"
       : syncStatus === "synced" ? "云端同步正常，改动会自动保存并推送。"
-      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) : "云端已配置，等待同步…";
+      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) + "（本设备数据已安全保留，网络恢复后点「立即同步」即可，不会覆盖云端）"
+      : "云端已配置，等待同步…";
 
     let h = '<div class="settings-single">';
     // 安装到桌面
@@ -2554,7 +2607,7 @@
     // AI 评价配置（可选）
     h += '<div class="card settings-card">' +
       '<h3>AI 复习点评（可选）</h3>' +
-      '<div class="desc">选填。填一个兼容 OpenAI 格式的 AI 服务（如豆包、DeepSeek、通义千问、Kimi 等），复习后即可获得针对该知识点的个性化评价与优化建议。不填也能用，会给出基础建议。Key 只存本设备浏览器，不随云端数据同步。</div>' +
+      '<div class="desc">选填。填一个兼容 OpenAI 格式的 AI 服务（如豆包、DeepSeek、通义千问、Kimi 等），复习后即可获得针对该知识点的个性化评价与优化建议。不填也能用，会给出基础建议。保存后 Key 会随你的空间码一起同步到云端，手机/电脑及重新安装后都会自动恢复，无需每天重复输入。</div>' +
       '<div class="status-box"><span class="sync-dot ' + (aiEnabled() ? "synced" : "") + '"></span><span>' +
         (aiEnabled() ? "已配置 AI 点评（" + esc(config.aiModel || "默认模型") + "）" : "未配置，使用基础点评规则") + '</span></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px">' +
@@ -3635,7 +3688,9 @@
       config.aiKey = e.target.elements.aiKey.value.trim();
       config.aiModel = e.target.elements.aiModel.value.trim();
       saveConfig();
-      toast("AI 设置已保存");
+      applyAiConfigToState(); // 写入 state，随云端同步保存，换设备/重装免重输
+      markChanged();
+      toast("AI 设置已保存并同步到云端（下次打开无需重新输入）");
       render();
     }
   });
