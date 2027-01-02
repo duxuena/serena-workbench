@@ -233,13 +233,13 @@
         giteeToken: (c.giteeToken || "").trim(),
         giteeBranch: (c.giteeBranch || DEFAULT_GITEE_BRANCH).trim(),
         giteePath: (c.giteePath || "data/state.json").trim().replace(/^\/+/, ""),
-        aiUrl: (c.aiUrl || "").trim().replace(/\/+$/, ""),
-        aiKey: (c.aiKey || "").trim(),
-        aiModel: (c.aiModel || "").trim()
+        aiUrl: (c.aiUrl || DEFAULT_AI_URL).trim().replace(/\/+$/, ""),
+        aiKey: (c.aiKey || DEFAULT_AI_KEY).trim(),
+        aiModel: (c.aiModel || DEFAULT_AI_MODEL).trim()
       };
       if (corrected) localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
       return cfg;
-    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, giteeOwner: "", giteeRepo: "", giteeToken: "", giteeBranch: DEFAULT_GITEE_BRANCH, giteePath: "data/state.json", aiUrl: "", aiKey: "", aiModel: "" }; }
+    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, giteeOwner: "", giteeRepo: "", giteeToken: "", giteeBranch: DEFAULT_GITEE_BRANCH, giteePath: "data/state.json", aiUrl: DEFAULT_AI_URL, aiKey: DEFAULT_AI_KEY, aiModel: DEFAULT_AI_MODEL }; }
   }
   function saveConfig() { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); }
   function isGitee() { return config.provider === "gitee"; }
@@ -261,10 +261,15 @@
     if (config.aiModel !== (ac.model || "")) { config.aiModel = ac.model || ""; changed = true; }
     if (changed) saveConfig();
   }
-  // 把运行时 config 的 AI 字段写入 state，确保随推送一起保存到云端
+  // 把运行时 config 的 AI 字段写入 state，确保随推送一起保存到云端。
+  // 保护：仅当本机 config 有 Key 时才写入，绝不用空值覆盖云端已保存的 AI Key。
   function applyAiConfigToState() {
     if (!state) return;
-    state.aiConfig = { url: config.aiUrl || "", key: config.aiKey || "", model: config.aiModel || "" };
+    if (config.aiKey && config.aiUrl) {
+      state.aiConfig = { url: config.aiUrl, key: config.aiKey, model: config.aiModel || "" };
+    } else if (!state.aiConfig || !state.aiConfig.key) {
+      state.aiConfig = { url: "", key: "", model: "" };
+    }
   }
 
   /* ---------- Persistence & Sync ---------- */
@@ -792,13 +797,12 @@
     const passed = Math.min(span, Math.max(1, dayDiff(s, d) + 1));
     return { passed, span, pct: Math.round(passed / span * 100), multi: span > 1 };
   }
-  // 某天是否应显示该待办：从开始日到截止日之间每天可见，直到完成
+  // 某天是否应显示该待办：严格只显示日期跨度覆盖该日的任务（开始日 ≤ 该日 ≤ 截止日）。
+  // 逾期未完成任务不再塞进「今天」的当日待办列表，避免非今日任务混入造成错乱；
+  // 它们仍通过顶部「未完成 N」统计、以及点击对应历史日期时的「未完成」标记来体现。
   function todoOnDate(t, ds) {
     const s = todoStart(t), e = todoEnd(t);
-    if (ds < s) return false;
-    if (ds <= e) return true;
-    // 逾期未完成：仍显示在当前日，避免消失
-    return !t.done && ds === todayStr() && e < todayStr();
+    return ds >= s && ds <= e;
   }
   function todosOn(date) {
     return state.todos.filter(t => todoOnDate(t, date)).sort(compareTodos);
@@ -2794,22 +2798,6 @@
       : providerName() + " 已配置，等待同步…（上次成功同步：" + lastOkStr + "）";
 
     let h = '<div class="settings-single">';
-    // 安装到桌面
-    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-    h += '<div class="card settings-card">' +
-      '<h3>安装到桌面 / 主屏幕</h3>' +
-      '<div class="desc">像 App 一样独立窗口打开，桌面有图标，不用每次输网址。数据仍与云端同步。</div>' +
-      (isStandalone
-        ? '<div class="status-box"><span class="sync-dot synced"></span><span>已作为桌面应用运行</span></div>'
-        : (deferredInstallPrompt
-          ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button type="button" class="btn btn-primary" data-action="install-app">安装到桌面</button></div>'
-          : '') +
-          '<div class="install-guide"><div><b>电脑（Chrome / Edge）</b>：点地址栏右侧的「安装」图标（或菜单 → 保存并分享 → 安装此应用）。</div>' +
-          '<div><b>iPhone（Safari）</b>：点底部「分享」→「添加到主屏幕」。</div>' +
-          '<div><b>安卓（Chrome）</b>：点右上角「⋮」→「安装应用」/「添加到主屏幕」。</div></div>'
-      ) +
-      '</div>';
-
     // 同步配置（国内 Gitee 私有仓库免 VPN / 海外 Supabase 可回退）
     h += '<div class="card settings-card">' +
       '<h3>云端同步配置</h3>' +
@@ -2870,24 +2858,7 @@
     }
     h += '</div>';
 
-    // AI 评价配置（可选）
-    h += '<div class="card settings-card">' +
-      '<h3>AI 复习点评（可选）</h3>' +
-      '<div class="desc">选填。填一个兼容 OpenAI 格式的 AI 服务（如豆包、DeepSeek、通义千问、Kimi 等），复习后即可获得针对该知识点的个性化评价与优化建议。不填也能用，会给出基础建议。保存后 Key 会随你的空间码一起同步到云端，手机/电脑及重新安装后都会自动恢复，无需每天重复输入。</div>' +
-      '<div class="status-box"><span class="sync-dot ' + (aiEnabled() ? "synced" : "") + '"></span><span>' +
-        (aiEnabled() ? "已配置 AI 点评（" + esc(config.aiModel || "默认模型") + "）" : "未配置，使用基础点评规则") + '</span></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px">' +
-        '<button type="button" class="btn btn-sm" data-action="ai-preset" data-preset="doubao">一键填入 · 豆包（火山方舟）</button>' +
-        '<button type="button" class="btn btn-sm" data-action="ai-preset" data-preset="deepseek">一键填入 · DeepSeek</button>' +
-      '</div>' +
-      '<form id="aiForm">' +
-        '<div class="field"><label>API Base URL</label><input class="input" name="aiUrl" placeholder="https://ark.cn-beijing.volces.com/api/v3" value="' + esc(config.aiUrl) + '" /></div>' +
-        '<div class="field"><label>API Key</label><input class="input" name="aiKey" type="password" placeholder="豆包 ark-… / DeepSeek sk-…" value="' + esc(config.aiKey) + '" /></div>' +
-        '<div class="field"><label>模型名</label><input class="input" name="aiModel" placeholder="doubao-seed-2-2-turbo-261215 或 ep-…" value="' + esc(config.aiModel) + '" /></div>' +
-        '<button type="submit" class="btn btn-primary btn-sm">保存 AI 设置</button>' +
-      '</form>' +
-      '<div class="notice">豆包在火山方舟控制台「API Key 管理」创建密钥、开通模型后即可使用；模型名可填官方 Model ID（如 doubao-seed-2-2-turbo-261215）或你创建的接入点 ID（ep-…）。每日新闻由自动化任务生成后写入云端，无需在此配置。AI Key 仅用于复习点评。</div>' +
-      '</div>';
+    // AI 复习点评已在后台预置并自动调用，设置页不再展示配置项、无需输入
 
     // 提醒设置
     const notifyState = typeof Notification === "undefined" ? "当前浏览器不支持系统通知"
