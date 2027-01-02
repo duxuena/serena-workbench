@@ -3010,7 +3010,7 @@
     // 版本与更新：让用户可直接确认手机 App 是否为最新版，并手动强制更新
     h += '<div class="card settings-card">' +
       '<h3>应用版本与更新</h3>' +
-      '<div class="desc">当前版本：<b>20270102s33</b>。若手机主屏幕 App 仍显示旧界面，点「立即检查更新」即可强制刷新到最新版；你的本地记录会完整保留，不会丢失。</div>' +
+      '<div class="desc">当前版本：<b>20270102s34</b>。若手机主屏幕 App 仍显示旧界面，点「立即检查更新」即可强制刷新到最新版；你的本地记录会完整保留，不会丢失。</div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         '<button class="btn btn-sm" data-action="check-update">立即检查更新</button>' +
       '</div>' +
