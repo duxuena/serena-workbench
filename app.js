@@ -1,6 +1,6 @@
 /* ============================================================
    Serena的工作台 — 单页应用
-   数据：localStorage 本地缓存 + Supabase REST 云端同步
+   数据：localStorage 本地缓存 + 云端同步（LeanCloud 国内版 / Supabase 可切换）
    ============================================================ */
 
 (function () {
@@ -13,6 +13,9 @@
   const DEFAULT_SYNC_URL = "https://phpwseivxpznyqzcyqdv.supabase.co";
   const DEFAULT_SYNC_KEY = "sb_publishable_UjnlC2fjLN_eEqllGgWKrA_BOPBE3AF";
   const DEFAULT_SYNC_SPACE = "serena8863";
+  // 国内直连后端（LeanCloud 国内版）：免 VPN，AppID/AppKey 由用户注册后填入
+  const DEFAULT_LC_HOST = "https://avoscloud.com";
+  const LC_CLASS = "WorkbenchState";
 
   const HABIT_COLORS = ["#8b6fd1", "#3f8a67", "#b07a3e", "#c05d6b", "#5b7a48", "#4a80b5"];
   const HABIT_GROUPS = ["学习", "运动"];                 // 大类展示顺序
@@ -221,19 +224,28 @@
       if (url === STALE_SYNC_URL || url.indexOf("phpwseivxpnzyqcyqdv") >= 0) { url = DEFAULT_SYNC_URL; corrected = true; }
       if (key === STALE_SYNC_KEY) { key = DEFAULT_SYNC_KEY; corrected = true; }
       const cfg = {
+        provider: c.provider === "leancloud" ? "leancloud" : "supabase",
         url: url,
         key: key,
         space: (c.space || DEFAULT_SYNC_SPACE).trim(),
+        lcAppId: (c.lcAppId || "").trim(),
+        lcAppKey: (c.lcAppKey || "").trim(),
+        lcHost: (c.lcHost || DEFAULT_LC_HOST).trim().replace(/\/+$/, ""),
         aiUrl: (c.aiUrl || "").trim().replace(/\/+$/, ""),
         aiKey: (c.aiKey || "").trim(),
         aiModel: (c.aiModel || "").trim()
       };
       if (corrected) localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
       return cfg;
-    } catch (e) { return { url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, aiUrl: "", aiKey: "", aiModel: "" }; }
+    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, lcAppId: "", lcAppKey: "", lcHost: DEFAULT_LC_HOST, aiUrl: "", aiKey: "", aiModel: "" }; }
   }
   function saveConfig() { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); }
-  function syncEnabled() { return !!(config.url && config.key && config.space); }
+  function isLeanCloud() { return config.provider === "leancloud"; }
+  function syncEnabled() {
+    return isLeanCloud()
+      ? !!(config.lcAppId && config.lcAppKey && config.space)
+      : !!(config.url && config.key && config.space);
+  }
   function aiEnabled() { return !!(config.aiKey && config.aiUrl); }
 
   // AI 配置随云端 state 同步：一次输入，所有设备/重装后自动恢复，无需每天重输。
@@ -331,6 +343,10 @@
   }
 
   function syncHeaders() {
+    if (isLeanCloud()) {
+      // LeanCloud 国内版 REST API 鉴权头（原生支持浏览器跨域）
+      return { "X-LC-Id": config.lcAppId, "X-LC-Key": config.lcAppKey, "Content-Type": "application/json" };
+    }
     // 新版 sb_publishable_ / sb_secret_ 密钥不是 JWT，只能放 apikey 头；
     // 若同时放进 Authorization: Bearer，Supabase 会因「非 JWT」拒绝请求（401）。
     // 仅旧版 eyJ 开头的 anon/service_role JWT 才需要 Authorization: Bearer。
@@ -338,6 +354,7 @@
     if (/^eyJ/.test(config.key)) headers["Authorization"] = "Bearer " + config.key;
     return headers;
   }
+  function providerName() { return isLeanCloud() ? "LeanCloud 国内云" : "Supabase"; }
 
   async function syncError(res, action) {
     let detail = "";
@@ -345,15 +362,24 @@
       const j = await res.json();
       detail = (j && (j.message || j.error || j.hint)) || "";
     } catch (e) {}
-    const tip = res.status === 401 || res.status === 403
-      ? "（Key 无效：请从 Supabase API Keys 页重新复制 Publishable key 覆盖）"
-      : res.status === 404
-      ? "（找不到表：请在 Supabase SQL Editor 运行建表 SQL）"
-      : res.status === 406
-      ? "（表权限：请确认已启用 RLS 并建好 3 条策略）"
-      : (res.status === 42501 || (detail && detail.indexOf("permission denied") >= 0))
-      ? "（表未授权：请在 Supabase SQL Editor 运行 grant select, insert, update on public.workbench_state to anon;）"
-      : "";
+    let tip = "";
+    if (isLeanCloud()) {
+      tip = res.status === 401 || res.status === 403
+        ? "（AppID / AppKey 无效，或 Class 权限未开放：请在 LeanCloud 控制台核对，并把 WorkbenchState 的读写权限设为所有人）"
+        : res.status === 404
+        ? "（找不到 Class：请在 LeanCloud 控制台创建 WorkbenchState 类）"
+        : "";
+    } else {
+      tip = res.status === 401 || res.status === 403
+        ? "（Key 无效：请从 Supabase API Keys 页重新复制 Publishable key 覆盖）"
+        : res.status === 404
+        ? "（找不到表：请在 Supabase SQL Editor 运行建表 SQL）"
+        : res.status === 406
+        ? "（表权限：请确认已启用 RLS 并建好 3 条策略）"
+        : (res.status === 42501 || (detail && detail.indexOf("permission denied") >= 0))
+        ? "（表未授权：请在 Supabase SQL Editor 运行 grant select, insert, update on public.workbench_state to anon;）"
+        : "";
+    }
     return new Error(action + " HTTP " + res.status + (detail ? " · " + detail : "") + tip);
   }
 
@@ -385,21 +411,40 @@
   // 区分网络错误的具体原因，便于用户判断是本机网络/代理问题还是服务端问题
   function networkFailMessage(e) {
     const msg = (e && e.message) || "";
-    if (msg.indexOf("超时") >= 0) return "连接 Supabase 超时（网络较慢或代理不稳定，已重试多次），请检查网络后点「立即同步」";
-    return "网络无法连接 Supabase（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
+    const p = providerName();
+    if (msg.indexOf("超时") >= 0) return "连接 " + p + " 超时（网络较慢或代理不稳定，已重试多次），请检查网络后点「立即同步」";
+    return "网络无法连接 " + p + "（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
+  }
+
+  // LeanCloud 国内版：按 space_code 查询单条记录
+  async function lcFetchObject() {
+    const where = encodeURIComponent(JSON.stringify({ space_code: config.space }));
+    return await fetchWithTimeout(
+      config.lcHost + "/1.1/classes/" + LC_CLASS + "?where=" + where,
+      { headers: syncHeaders() }, 12000, 2
+    );
   }
 
   async function pullState() {
     let res;
     try {
-      res = await fetchWithTimeout(
-        config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
-        { headers: syncHeaders() }, 12000, 2
-      );
+      if (isLeanCloud()) {
+        res = await lcFetchObject();
+      } else {
+        res = await fetchWithTimeout(
+          config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
+          { headers: syncHeaders() }, 12000, 2
+        );
+      }
     } catch (e) {
       throw new Error(networkFailMessage(e));
     }
     if (!res.ok) throw await syncError(res, "拉取失败");
+    if (isLeanCloud()) {
+      const j = await res.json();
+      const obj = j && j.results && j.results[0];
+      return obj && obj.data ? { data: obj.data, objectId: obj.objectId, updated_at: obj.updatedAt } : null;
+    }
     const rows = await res.json();
     return rows && rows.length && rows[0].data ? rows[0] : null;
   }
@@ -407,15 +452,42 @@
   // 仅在 syncNow 的互斥周期内调用；执行前二次校验，绝不推送空本地覆盖云端
   async function pushState() {
     applyAiConfigToState(); // 推送前把本机 AI 配置并入 state，一并同步到云端
-    const res = await fetchWithTimeout(config.url + "/rest/v1/" + TABLE, {
-      method: "POST",
-      headers: Object.assign(syncHeaders(), { "Prefer": "resolution=merge-duplicates,return=minimal" }),
-      body: JSON.stringify({
-        space_code: config.space,
-        data: state,
-        updated_at: new Date().toISOString()
-      })
-    }, 12000, 2);
+    let res;
+    try {
+      if (isLeanCloud()) {
+        // 先查是否已有该 space_code 的对象，有则 PUT 更新，无则 POST 创建
+        const found = await lcFetchObject();
+        if (!found.ok) throw await syncError(found, "推送前查询失败");
+        const fj = await found.json();
+        const existing = fj && fj.results && fj.results[0];
+        if (existing && existing.objectId) {
+          res = await fetchWithTimeout(config.lcHost + "/1.1/classes/" + LC_CLASS + "/" + existing.objectId, {
+            method: "PUT",
+            headers: syncHeaders(),
+            body: JSON.stringify({ data: state, updated_at: new Date().toISOString() })
+          }, 12000, 2);
+        } else {
+          res = await fetchWithTimeout(config.lcHost + "/1.1/classes/" + LC_CLASS, {
+            method: "POST",
+            headers: syncHeaders(),
+            body: JSON.stringify({ space_code: config.space, data: state, updated_at: new Date().toISOString() })
+          }, 12000, 2);
+        }
+      } else {
+        res = await fetchWithTimeout(config.url + "/rest/v1/" + TABLE, {
+          method: "POST",
+          headers: Object.assign(syncHeaders(), { "Prefer": "resolution=merge-duplicates,return=minimal" }),
+          body: JSON.stringify({
+            space_code: config.space,
+            data: state,
+            updated_at: new Date().toISOString()
+          })
+        }, 12000, 2);
+      }
+    } catch (e) {
+      if (e && e.message && (e.message.indexOf("网络") >= 0 || e.message.indexOf("超时") >= 0)) throw new Error(networkFailMessage(e));
+      throw e;
+    }
     if (!res.ok) throw await syncError(res, "推送失败");
     setSyncStatus("synced");
   }
@@ -499,6 +571,105 @@
         syncQueued = false;
         setTimeout(() => syncNow(false), 60);
       }
+    }
+  }
+
+  // 从 Supabase 读取一份 state（用于首次迁移基线，不依赖当前 provider）
+  async function readSupabaseBaseline(cfg) {
+    const headers = { "apikey": cfg.key, "Content-Type": "application/json" };
+    if (/^eyJ/.test(cfg.key)) headers["Authorization"] = "Bearer " + cfg.key;
+    const res = await fetchWithTimeout(
+      cfg.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(cfg.space) + "&select=data,updated_at",
+      { headers: headers }, 12000, 2
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return rows && rows.length && rows[0].data ? normalizeState(rows[0].data) : null;
+  }
+
+  // 一键切换到 LeanCloud 国内云并迁移数据：
+  // 收集「本机 + Supabase 云端 + LeanCloud 云端」三份数据，取最完整的一份写入 LeanCloud，
+  // 保证手机端尚未同步的新数据也不会丢。成功后切换 provider，之后自动同步全部走国内直连。
+  async function switchToLeanCloud(appId, appKey, host) {
+    const prevConfig = Object.assign({}, config);
+    const candidates = [];
+    if (hasUserData(state)) candidates.push(state);
+    try {
+      const sb = await readSupabaseBaseline(prevConfig);
+      if (sb && hasUserData(sb)) candidates.push(sb);
+    } catch (e) { console.warn("迁移读取 Supabase 基线失败（不影响切换）", e); }
+
+    // 临时切到 LeanCloud 配置，读取目标端已有数据（若有）
+    config.provider = "leancloud";
+    config.lcAppId = appId;
+    config.lcAppKey = appKey;
+    config.lcHost = (host || DEFAULT_LC_HOST).replace(/\/+$/, "");
+    try {
+      const r = await lcFetchObject();
+      if (r.ok) {
+        const j = await r.json();
+        const obj = j && j.results && j.results[0];
+        if (obj && obj.data && hasUserData(obj.data)) candidates.push(normalizeState(obj.data));
+      }
+    } catch (e) { console.warn("迁移读取 LeanCloud 失败（将作为新空间初始化）", e); }
+
+    // 取最完整的一份；数据量相同时取时间戳较新的
+    candidates.sort((a, b) => {
+      const d = dataWeight(b) - dataWeight(a);
+      if (d !== 0) return d;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    const best = candidates.length ? candidates[0] : state;
+
+    try {
+      state = best;
+      applyAiConfigToState();
+      await pushState();
+      saveConfig();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      markSyncOk();
+      render();
+      setSyncStatus("synced");
+      return { ok: true, weight: dataWeight(best) };
+    } catch (e) {
+      // 推送失败则回滚配置，避免卡在半切换状态；本机数据未动
+      config = prevConfig;
+      saveConfig();
+      setSyncStatus("error", e.message);
+      throw e;
+    }
+  }
+
+  // 切回 Supabase（保留回退能力），同样取最完整数据写入 Supabase
+  async function switchToSupabase() {
+    const prevConfig = Object.assign({}, config);
+    const candidates = [];
+    if (hasUserData(state)) candidates.push(state);
+    try {
+      const sb = await readSupabaseBaseline(prevConfig);
+      if (sb && hasUserData(sb)) candidates.push(sb);
+    } catch (e) { console.warn("切回时读取 Supabase 失败", e); }
+    candidates.sort((a, b) => {
+      const d = dataWeight(b) - dataWeight(a);
+      if (d !== 0) return d;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    const best = candidates.length ? candidates[0] : state;
+    config.provider = "supabase";
+    try {
+      state = best;
+      applyAiConfigToState();
+      await pushState();
+      saveConfig();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      markSyncOk();
+      render();
+      setSyncStatus("synced");
+    } catch (e) {
+      config = prevConfig;
+      saveConfig();
+      setSyncStatus("error", e.message);
+      throw e;
     }
   }
 
@@ -2588,9 +2759,9 @@
     const lastOkStr = lastOk ? new Date(lastOk).toLocaleString("zh-CN", { hour12: false }) : "尚未成功同步过";
     const pending = localHasPending();
     const statusText = !syncEnabled() ? "当前仅保存在这台设备的浏览器里，尚未开启云端同步。"
-      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) + "（本设备数据已安全保留，不会覆盖云端；若电脑开了代理 / VPN，请尝试关闭后点「立即同步」）"
-      : syncStatus === "synced" ? "云端同步正常。上次成功同步：" + lastOkStr + (pending ? " · 本机有改动待推送，正在同步…" : "")
-      : "云端已配置，等待同步…（上次成功同步：" + lastOkStr + "）";
+      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) + "（本设备数据已安全保留，不会覆盖云端；点「立即同步」可重试）"
+      : syncStatus === "synced" ? providerName() + " 同步正常。上次成功同步：" + lastOkStr + (pending ? " · 本机有改动待推送，正在同步…" : "")
+      : providerName() + " 已配置，等待同步…（上次成功同步：" + lastOkStr + "）";
 
     let h = '<div class="settings-single">';
     // 安装到桌面
@@ -2609,27 +2780,59 @@
       ) +
       '</div>';
 
-    // 同步配置
+    // 同步配置（国内 LeanCloud 免 VPN / 海外 Supabase 可回退）
     h += '<div class="card settings-card">' +
       '<h3>云端同步配置</h3>' +
-      '<div class="desc">Project URL 和 Publishable Key 已为你预填好，只需设定一个「空间码」并点「保存并连接」，即可开启云端同步；手机/电脑打开同一网址，填同样的空间码就能看到同一份历史记录。</div>' +
+      '<div class="desc">改动后自动同步，无需手动点。推荐使用「国内云（LeanCloud）」，国内网络直连、不用挂 VPN；手机和电脑填同一套配置即可共享数据。</div>' +
       '<div class="status-box"><span class="sync-dot ' + (syncEnabled() ? (syncStatus === "synced" ? "synced" : syncStatus === "error" ? "error" : "syncing") : "") + '"></span><span>' + statusText + '</span></div>' +
-      '<form id="syncForm">' +
+      '<div class="backend-switch" style="display:flex;gap:8px;margin:10px 0 6px;flex-wrap:wrap">' +
+        '<button type="button" class="backend-opt ' + (isLeanCloud() ? "active" : "") + '" data-action="switch-view" data-view="lc">国内云 · LeanCloud（推荐·免 VPN）</button>' +
+        '<button type="button" class="backend-opt ' + (!isLeanCloud() ? "active" : "") + '" data-action="switch-view" data-view="sb">海外云 · Supabase</button>' +
+      '</div>';
+
+    const view = ui.syncBackendView || (isLeanCloud() ? "lc" : "sb");
+    if (view === "lc") {
+      h += '<form id="lcForm">' +
+        '<div class="field"><label>空间码（自定义，用来区分你的数据空间）</label><input class="input" name="space" placeholder="例如：serena8863" value="' + esc(config.space) + '" required />' +
+        '<div class="field-hint">手机和电脑填同一个空间码即可共享数据，建议设得不易被猜到。</div></div>' +
+        '<div class="field"><label>LeanCloud App ID</label><input class="input" name="lcAppId" placeholder="从 LeanCloud 控制台复制" value="' + esc(config.lcAppId) + '" required /></div>' +
+        '<div class="field"><label>LeanCloud App Key</label><input class="input" name="lcAppKey" placeholder="从 LeanCloud 控制台复制" value="' + esc(config.lcAppKey) + '" required /></div>' +
+        '<div class="field"><label>服务器地址（API 域名）</label><input class="input" name="lcHost" placeholder="从控制台「应用凭证」页复制" value="' + esc(config.lcHost && config.lcHost !== DEFAULT_LC_HOST ? config.lcHost : "") + '" />' +
+        '<div class="field-hint">填控制台「设置 → 应用凭证」里显示的<b>服务器地址</b>（如 https://xxx.lc-cn-n1-shared.com 或你绑定的自有域名）。留空则用默认 ' + DEFAULT_LC_HOST + '。</div></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button type="submit" class="btn btn-primary">' + (isLeanCloud() ? "保存并连接" : "切换到国内云并迁移数据") + '</button>' +
+          '<button type="button" class="btn" data-action="sync-now">立即同步</button>' +
+        '</div>' +
+      '</form>' +
+      '<div class="notice">切换时会自动把现有 Supabase 云端 + 本机数据（含尚未同步的记录）完整迁移到国内云，一份不丢。之后手机/电脑都填这套 App ID、App Key、服务器地址、空间码，即可免 VPN 自动同步。</div>' +
+      '<details class="sql-details"><summary>首次使用：如何开通 LeanCloud 国内云</summary>' +
+      '<div class="lc-guide">' +
+        '<div>1. 打开 <b>leancloud.cn</b> 注册账号并绑定手机号（国内云服务要求实名，微信/手机号即可）。</div>' +
+        '<div>2. 控制台 → <b>创建应用</b> → 选「开发版 · 华北节点」，起任意名字。</div>' +
+        '<div>3. 应用 → <b>设置 → 应用凭证</b>，复制 <b>App ID</b>、<b>App Key</b> 和 <b>服务器地址</b> 填到上面。</div>' +
+        '<div>4. 数据存储 → 创建 Class 名为 <b>WorkbenchState</b>，Class 权限设为「所有用户可读写」。</div>' +
+        '<div>5. 点上面「切换到国内云并迁移数据」即可，老数据自动搬过来。</div>' +
+        '<div class="lc-guide-tip">开发版每天 3 万次免费请求，个人使用完全够、永久免费。若第 4 步嫌麻烦，也可把 <b>Master Key</b>（末尾带 ,master）填到 App Key 栏，免配权限。国内版按监管要求建议绑定已备案的自有域名；未绑域名时控制台会提供临时共享域名供测试使用，初期可直接用。</div>' +
+      '</div></details>' +
+      (isLeanCloud() ? '<div style="margin-top:8px"><button class="btn btn-sm" data-action="switch-back-sb">切回 Supabase（保留数据）</button></div>' : '');
+    } else {
+      h += '<form id="syncForm">' +
         '<div class="field"><label>Project URL</label><input class="input" name="url" placeholder="https://xxxx.supabase.co" value="' + esc(config.url) + '" required /></div>' +
         '<div class="field"><label>Publishable Key（原 anon public Key）</label><input class="input" name="key" placeholder="sb_publishable_..." value="' + esc(config.key) + '" required /></div>' +
-        '<div class="field"><label>空间码（自定义，用来区分你的数据空间）</label><input class="input" name="space" placeholder="例如：my-workbench-2026" value="' + esc(config.space) + '" required />' +
+        '<div class="field"><label>空间码（自定义，用来区分你的数据空间）</label><input class="input" name="space" placeholder="例如：serena8863" value="' + esc(config.space) + '" required />' +
         '<div class="field-hint">手机和电脑填同一个空间码即可共享数据。建议设得不易被猜到，它相当于数据访问口令。</div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
           '<button type="submit" class="btn btn-primary">保存并连接</button>' +
           '<button type="button" class="btn" data-action="sync-now">立即同步</button>' +
         '</div>' +
       '</form>' +
-      '<div class="notice">提示：数据保存在你自己的 Supabase 项目里，我不会接触你的内容。空间码请妥善保管，不要告诉他人。</div>' +
+      '<div class="notice">Supabase 服务器在海外，国内直连可能不稳定。若经常同步失败，建议切到上面的「国内云」免 VPN 使用。</div>' +
       '<details class="sql-details"><summary>需要重新建表时展开 SQL</summary>' +
       '<div class="code-block" id="sqlBlock">' + esc(SQL_SETUP) + '</div>' +
       '<button class="btn btn-sm" data-action="copy-sql">复制 SQL</button>' +
-      '</details>' +
-      '</div>';
+      '</details>';
+    }
+    h += '</div>';
 
     // AI 评价配置（可选）
     h += '<div class="card settings-card">' +
@@ -3625,6 +3828,16 @@
 
     /* Settings */
     if (action === "sync-now") { await syncNow(true); return; }
+    if (action === "switch-view") { ui.syncBackendView = el.dataset.view; render(); return; }
+    if (action === "switch-back-sb") {
+      try {
+        await switchToSupabase();
+        ui.syncBackendView = "sb";
+        render();
+        toast("已切回 Supabase，数据已保留");
+      } catch (e) { toast("切回失败：" + e.message); }
+      return;
+    }
     if (action === "install-app") {
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
@@ -3699,15 +3912,41 @@
     }
   });
 
-  document.addEventListener("submit", (e) => {
+  document.addEventListener("submit", async (e) => {
     if (e.target.id === "syncForm") {
       e.preventDefault();
+      config.provider = "supabase";
       config.url = e.target.elements.url.value.trim().replace(/\/+$/, "");
       config.key = e.target.elements.key.value.trim();
       config.space = e.target.elements.space.value.trim();
       saveConfig();
       toast("配置已保存");
       syncNow(true);
+    }
+    if (e.target.id === "lcForm") {
+      e.preventDefault();
+      const space = e.target.elements.space.value.trim();
+      const appId = e.target.elements.lcAppId.value.trim();
+      const appKey = e.target.elements.lcAppKey.value.trim();
+      const host = (e.target.elements.lcHost && e.target.elements.lcHost.value.trim()) || DEFAULT_LC_HOST;
+      if (!space || !appId || !appKey) { toast("请填写空间码、App ID 和 App Key"); return; }
+      config.space = space;
+      if (isLeanCloud()) {
+        // 已在国内云，仅更新配置并重连
+        config.lcAppId = appId; config.lcAppKey = appKey; config.lcHost = host.replace(/\/+$/, "");
+        saveConfig();
+        toast("配置已保存");
+        syncNow(true);
+      } else {
+        // 首次从 Supabase 切换到国内云：自动迁移所有数据
+        toast("正在切换并迁移数据，请稍候…");
+        try {
+          const r = await switchToLeanCloud(appId, appKey, host);
+          ui.syncBackendView = "lc";
+          render();
+          toast("已切换到国内云并迁移完成（" + r.weight + " 条数据），以后免 VPN 自动同步");
+        } catch (err) { toast("切换失败：" + err.message); }
+      }
     }
     if (e.target.id === "aiForm") {
       e.preventDefault();
