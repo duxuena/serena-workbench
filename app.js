@@ -233,13 +233,13 @@
         giteeToken: (c.giteeToken || "").trim(),
         giteeBranch: (c.giteeBranch || DEFAULT_GITEE_BRANCH).trim(),
         giteePath: (c.giteePath || "data/state.json").trim().replace(/^\/+/, ""),
-        aiUrl: (c.aiUrl || DEFAULT_AI_URL).trim().replace(/\/+$/, ""),
-        aiKey: (c.aiKey || DEFAULT_AI_KEY).trim(),
-        aiModel: (c.aiModel || DEFAULT_AI_MODEL).trim()
+        aiUrl: (c.aiUrl || "").trim().replace(/\/+$/, ""),
+        aiKey: (c.aiKey || "").trim(),
+        aiModel: (c.aiModel || "").trim()
       };
       if (corrected) localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
       return cfg;
-    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, giteeOwner: "", giteeRepo: "", giteeToken: "", giteeBranch: DEFAULT_GITEE_BRANCH, giteePath: "data/state.json", aiUrl: DEFAULT_AI_URL, aiKey: DEFAULT_AI_KEY, aiModel: DEFAULT_AI_MODEL }; }
+    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, giteeOwner: "", giteeRepo: "", giteeToken: "", giteeBranch: DEFAULT_GITEE_BRANCH, giteePath: "data/state.json", aiUrl: "", aiKey: "", aiModel: "" }; }
   }
   function saveConfig() { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); }
   function isGitee() { return config.provider === "gitee"; }
