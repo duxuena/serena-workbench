@@ -3006,6 +3006,15 @@
         '<button class="btn btn-danger" data-action="clear-data">清空本设备数据</button>' +
       '</div>' +
       '</div>';
+
+    // 版本与更新：让用户可直接确认手机 App 是否为最新版，并手动强制更新
+    h += '<div class="card settings-card">' +
+      '<h3>应用版本与更新</h3>' +
+      '<div class="desc">当前版本：<b>20270102s33</b>。若手机主屏幕 App 仍显示旧界面，点「立即检查更新」即可强制刷新到最新版；你的本地记录会完整保留，不会丢失。</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn btn-sm" data-action="check-update">立即检查更新</button>' +
+      '</div>' +
+      '</div>';
     h += '</div>';
 
     el.innerHTML = h;
@@ -4037,6 +4046,25 @@
       if (!confirm("确定清空本设备的全部数据？此操作不可撤销（如已开启云同步，云端数据仍会保留）。")) return;
       state = defaultState();
       markChanged(); render(); toast("已清空");
+      return;
+    }
+    if (action === "check-update") {
+      // 先确保本地最新数据落到 localStorage，再强制更新 SW 并刷新到最新版
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      toast("正在检查并获取最新版本…");
+      (async () => {
+        try {
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.filter(k => k.indexOf("wb-shell-") === 0).map(k => caches.delete(k)));
+          }
+          if ("serviceWorker" in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) await reg.update();
+          }
+        } catch (e) {}
+        location.reload();
+      })();
       return;
     }
   });
