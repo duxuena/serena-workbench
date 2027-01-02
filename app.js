@@ -259,6 +259,19 @@
   let pushTimer = null;
   let syncBusy = false;    // 整个同步周期（拉取→比对→推送）串行互斥
   let syncQueued = false;  // 同步进行中又产生变更，结束后补跑一次
+  let syncFailStreak = 0;  // 连续网络失败次数，用于退避自动重试（有上限）
+  let syncRetryTimer = null;
+  const LAST_SYNC_KEY = "my_workbench_last_sync_ok_v1";
+  function lastSyncOkAt() { try { return Number(localStorage.getItem(LAST_SYNC_KEY)) || 0; } catch (e) { return 0; } }
+  function markSyncOk() {
+    syncFailStreak = 0;
+    clearTimeout(syncRetryTimer); syncRetryTimer = null;
+    try { localStorage.setItem(LAST_SYNC_KEY, String(Date.now())); } catch (e) {}
+  }
+  function localHasPending() {
+    // 本机有未同步改动：上次改动时间晚于上次成功同步时间
+    return (state.updatedAt || 0) > lastSyncOkAt();
+  }
   let deferredInstallPrompt = null;
 
   function setSyncStatus(status, message) {
@@ -313,7 +326,7 @@
       setSyncStatus("syncing");
       clearTimeout(pushTimer);
       // 不直接 push，统一走 syncNow（先拉后比对），避免空/旧本地覆盖云端
-      pushTimer = setTimeout(() => syncNow(false), 700);
+      pushTimer = setTimeout(() => syncNow(false), 350);
     }
   }
 
@@ -464,11 +477,22 @@
       } else {
         setSyncStatus("synced");
       }
+      markSyncOk();
       if (showToast) toast("已与云端同步");
     } catch (e) {
       console.warn("同步失败", e);
       setSyncStatus("error", e.message);
       if (showToast) toast("同步失败：" + e.message);
+      // 网络类错误自动退避重试（最多 3 次：5s / 12s / 25s），避免一次代理/网络抖动后一直停在失败态
+      if (e && (e.message.indexOf("网络") >= 0 || e.message.indexOf("超时") >= 0)) {
+        syncFailStreak = Math.min(syncFailStreak + 1, 3);
+        const delay = [0, 5000, 12000, 25000][syncFailStreak];
+        clearTimeout(syncRetryTimer);
+        syncRetryTimer = setTimeout(() => {
+          syncRetryTimer = null;
+          if (syncEnabled() && document.visibilityState === "visible") syncNow(false);
+        }, delay);
+      }
     } finally {
       syncBusy = false;
       if (syncQueued) {
@@ -2560,10 +2584,13 @@
 
   function renderSettings(el) {
     setHeader("设置与同步", "让手机和电脑共享同一份历史数据");
+    const lastOk = lastSyncOkAt();
+    const lastOkStr = lastOk ? new Date(lastOk).toLocaleString("zh-CN", { hour12: false }) : "尚未成功同步过";
+    const pending = localHasPending();
     const statusText = !syncEnabled() ? "当前仅保存在这台设备的浏览器里，尚未开启云端同步。"
-      : syncStatus === "synced" ? "云端同步正常，改动会自动保存并推送。"
-      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) + "（本设备数据已安全保留，网络恢复后点「立即同步」即可，不会覆盖云端）"
-      : "云端已配置，等待同步…";
+      : syncStatus === "error" ? "同步出错：" + esc(syncMessage) + "（本设备数据已安全保留，不会覆盖云端；若电脑开了代理 / VPN，请尝试关闭后点「立即同步」）"
+      : syncStatus === "synced" ? "云端同步正常。上次成功同步：" + lastOkStr + (pending ? " · 本机有改动待推送，正在同步…" : "")
+      : "云端已配置，等待同步…（上次成功同步：" + lastOkStr + "）";
 
     let h = '<div class="settings-single">';
     // 安装到桌面
