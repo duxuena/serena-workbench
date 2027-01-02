@@ -1,6 +1,6 @@
 /* ============================================================
    Serena的工作台 — 单页应用
-   数据：localStorage 本地缓存 + 云端同步（LeanCloud 国内版 / Supabase 可切换）
+   数据：localStorage 本地缓存 + 云端同步（Gitee 私有仓库国内直连 / Supabase 可切换）
    ============================================================ */
 
 (function () {
@@ -13,9 +13,9 @@
   const DEFAULT_SYNC_URL = "https://phpwseivxpznyqzcyqdv.supabase.co";
   const DEFAULT_SYNC_KEY = "sb_publishable_UjnlC2fjLN_eEqllGgWKrA_BOPBE3AF";
   const DEFAULT_SYNC_SPACE = "serena8863";
-  // 国内直连后端（LeanCloud 国内版）：免 VPN，AppID/AppKey 由用户注册后填入
-  const DEFAULT_LC_HOST = "https://avoscloud.com";
-  const LC_CLASS = "WorkbenchState";
+  // 国内直连后端（Gitee 私有仓库）：免 VPN，仓库所有者/仓库名/私人令牌由用户填入
+  const GITEE_API = "https://gitee.com/api/v5";
+  const DEFAULT_GITEE_BRANCH = "master";
 
   const HABIT_COLORS = ["#8b6fd1", "#3f8a67", "#b07a3e", "#c05d6b", "#5b7a48", "#4a80b5"];
   const HABIT_GROUPS = ["学习", "运动"];                 // 大类展示顺序
@@ -224,26 +224,28 @@
       if (url === STALE_SYNC_URL || url.indexOf("phpwseivxpnzyqcyqdv") >= 0) { url = DEFAULT_SYNC_URL; corrected = true; }
       if (key === STALE_SYNC_KEY) { key = DEFAULT_SYNC_KEY; corrected = true; }
       const cfg = {
-        provider: c.provider === "leancloud" ? "leancloud" : "supabase",
+        provider: c.provider === "gitee" ? "gitee" : "supabase",
         url: url,
         key: key,
         space: (c.space || DEFAULT_SYNC_SPACE).trim(),
-        lcAppId: (c.lcAppId || "").trim(),
-        lcAppKey: (c.lcAppKey || "").trim(),
-        lcHost: (c.lcHost || DEFAULT_LC_HOST).trim().replace(/\/+$/, ""),
+        giteeOwner: (c.giteeOwner || "").trim(),
+        giteeRepo: (c.giteeRepo || "").trim(),
+        giteeToken: (c.giteeToken || "").trim(),
+        giteeBranch: (c.giteeBranch || DEFAULT_GITEE_BRANCH).trim(),
+        giteePath: (c.giteePath || "data/state.json").trim().replace(/^\/+/, ""),
         aiUrl: (c.aiUrl || "").trim().replace(/\/+$/, ""),
         aiKey: (c.aiKey || "").trim(),
         aiModel: (c.aiModel || "").trim()
       };
       if (corrected) localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
       return cfg;
-    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, lcAppId: "", lcAppKey: "", lcHost: DEFAULT_LC_HOST, aiUrl: "", aiKey: "", aiModel: "" }; }
+    } catch (e) { return { provider: "supabase", url: DEFAULT_SYNC_URL, key: DEFAULT_SYNC_KEY, space: DEFAULT_SYNC_SPACE, giteeOwner: "", giteeRepo: "", giteeToken: "", giteeBranch: DEFAULT_GITEE_BRANCH, giteePath: "data/state.json", aiUrl: "", aiKey: "", aiModel: "" }; }
   }
   function saveConfig() { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); }
-  function isLeanCloud() { return config.provider === "leancloud"; }
+  function isGitee() { return config.provider === "gitee"; }
   function syncEnabled() {
-    return isLeanCloud()
-      ? !!(config.lcAppId && config.lcAppKey && config.space)
+    return isGitee()
+      ? !!(config.giteeOwner && config.giteeRepo && config.giteeToken)
       : !!(config.url && config.key && config.space);
   }
   function aiEnabled() { return !!(config.aiKey && config.aiUrl); }
@@ -343,10 +345,7 @@
   }
 
   function syncHeaders() {
-    if (isLeanCloud()) {
-      // LeanCloud 国内版 REST API 鉴权头（原生支持浏览器跨域）
-      return { "X-LC-Id": config.lcAppId, "X-LC-Key": config.lcAppKey, "Content-Type": "application/json" };
-    }
+    if (isGitee()) return {}; // Gitee 通过 access_token 查询参数鉴权（见 giteeContentsUrl）
     // 新版 sb_publishable_ / sb_secret_ 密钥不是 JWT，只能放 apikey 头；
     // 若同时放进 Authorization: Bearer，Supabase 会因「非 JWT」拒绝请求（401）。
     // 仅旧版 eyJ 开头的 anon/service_role JWT 才需要 Authorization: Bearer。
@@ -354,7 +353,7 @@
     if (/^eyJ/.test(config.key)) headers["Authorization"] = "Bearer " + config.key;
     return headers;
   }
-  function providerName() { return isLeanCloud() ? "LeanCloud 国内云" : "Supabase"; }
+  function providerName() { return isGitee() ? "Gitee 私有仓库" : "Supabase"; }
 
   async function syncError(res, action) {
     let detail = "";
@@ -363,11 +362,13 @@
       detail = (j && (j.message || j.error || j.hint)) || "";
     } catch (e) {}
     let tip = "";
-    if (isLeanCloud()) {
+    if (isGitee()) {
       tip = res.status === 401 || res.status === 403
-        ? "（AppID / AppKey 无效，或 Class 权限未开放：请在 LeanCloud 控制台核对，并把 WorkbenchState 的读写权限设为所有人）"
+        ? "（私人令牌无效或缺少仓库读写权限：请在 Gitee「设置 → 私人令牌」勾选 repo 权限后重新生成并填入）"
         : res.status === 404
-        ? "（找不到 Class：请在 LeanCloud 控制台创建 WorkbenchState 类）"
+        ? "（找不到仓库或文件：请核对 Gitee 用户名、仓库名、分支与文件名，并确认仓库已创建）"
+        : (res.status === 400 || res.status === 409 || res.status === 422)
+        ? "（提交被拒绝：可能是分支名或 sha 冲突，请点「立即同步」重试）"
         : "";
     } else {
       tip = res.status === 401 || res.status === 403
@@ -412,39 +413,65 @@
   function networkFailMessage(e) {
     const msg = (e && e.message) || "";
     const p = providerName();
-    if (msg.indexOf("超时") >= 0) return "连接 " + p + " 超时（网络较慢或代理不稳定，已重试多次），请检查网络后点「立即同步」";
-    return "网络无法连接 " + p + "（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
+    if (msg.indexOf("超时") >= 0) return "连接 " + p + " 超时（网络较慢，已自动重试多次），请检查网络后点「立即同步」";
+    return isGitee()
+      ? "网络无法连接 " + p + "（请检查本机网络，已自动重试）"
+      : "网络无法连接 " + p + "（请检查本机网络 / 代理 / VPN 是否正常，已自动重试）";
   }
 
-  // LeanCloud 国内版：按 space_code 查询单条记录
-  async function lcFetchObject() {
-    const where = encodeURIComponent(JSON.stringify({ space_code: config.space }));
-    return await fetchWithTimeout(
-      config.lcHost + "/1.1/classes/" + LC_CLASS + "?where=" + where,
-      { headers: syncHeaders() }, 12000, 2
-    );
+  // ---------- Gitee 私有仓库：Contents API（UTF-8 base64，sha 乐观锁） ----------
+  function giteeContentsUrl() {
+    const path = (config.giteePath || "data/state.json").split("/").map(encodeURIComponent).join("/");
+    return GITEE_API + "/repos/" + encodeURIComponent(config.giteeOwner) + "/" + encodeURIComponent(config.giteeRepo)
+      + "/contents/" + path + "?access_token=" + encodeURIComponent(config.giteeToken)
+      + "&ref=" + encodeURIComponent(config.giteeBranch || DEFAULT_GITEE_BRANCH);
+  }
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function base64ToUtf8(b64) {
+    const bin = atob(String(b64).replace(/\s/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+  // 读取仓库中的状态文件；404 表示文件尚不存在（首次使用），不视为错误
+  async function giteeFetchFile() {
+    let res;
+    try {
+      res = await fetchWithTimeout(giteeContentsUrl(), { headers: syncHeaders() }, 12000, 2);
+    } catch (e) {
+      throw new Error(networkFailMessage(e));
+    }
+    if (res.status === 404) return { status: 404, data: null, sha: "" };
+    if (!res.ok) throw await syncError(res, "拉取失败");
+    const j = await res.json();
+    if (!j || typeof j.content !== "string") return { status: 200, data: null, sha: j && j.sha ? j.sha : "" };
+    let data;
+    try { data = JSON.parse(base64ToUtf8(j.content)); }
+    catch (e) { throw new Error("云端文件内容解析失败，请检查仓库中的 " + config.giteePath); }
+    return { status: 200, data: data, sha: j.sha || "" };
   }
 
   async function pullState() {
+    if (isGitee()) {
+      // giteeFetchFile 已对网络错误/HTTP 错误给出准确提示，直接透传
+      const f = await giteeFetchFile();
+      return f.data ? { data: f.data, sha: f.sha } : null;
+    }
     let res;
     try {
-      if (isLeanCloud()) {
-        res = await lcFetchObject();
-      } else {
-        res = await fetchWithTimeout(
-          config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
-          { headers: syncHeaders() }, 12000, 2
-        );
-      }
+      res = await fetchWithTimeout(
+        config.url + "/rest/v1/" + TABLE + "?space_code=eq." + encodeURIComponent(config.space) + "&select=data,updated_at",
+        { headers: syncHeaders() }, 12000, 2
+      );
     } catch (e) {
       throw new Error(networkFailMessage(e));
     }
     if (!res.ok) throw await syncError(res, "拉取失败");
-    if (isLeanCloud()) {
-      const j = await res.json();
-      const obj = j && j.results && j.results[0];
-      return obj && obj.data ? { data: obj.data, objectId: obj.objectId, updated_at: obj.updatedAt } : null;
-    }
     const rows = await res.json();
     return rows && rows.length && rows[0].data ? rows[0] : null;
   }
@@ -454,24 +481,23 @@
     applyAiConfigToState(); // 推送前把本机 AI 配置并入 state，一并同步到云端
     let res;
     try {
-      if (isLeanCloud()) {
-        // 先查是否已有该 space_code 的对象，有则 PUT 更新，无则 POST 创建
-        const found = await lcFetchObject();
-        if (!found.ok) throw await syncError(found, "推送前查询失败");
-        const fj = await found.json();
-        const existing = fj && fj.results && fj.results[0];
-        if (existing && existing.objectId) {
-          res = await fetchWithTimeout(config.lcHost + "/1.1/classes/" + LC_CLASS + "/" + existing.objectId, {
-            method: "PUT",
-            headers: syncHeaders(),
-            body: JSON.stringify({ data: state, updated_at: new Date().toISOString() })
-          }, 12000, 2);
-        } else {
-          res = await fetchWithTimeout(config.lcHost + "/1.1/classes/" + LC_CLASS, {
-            method: "POST",
-            headers: syncHeaders(),
-            body: JSON.stringify({ space_code: config.space, data: state, updated_at: new Date().toISOString() })
-          }, 12000, 2);
+      if (isGitee()) {
+        // 先查当前文件 sha：有则 PUT 更新（带 sha 乐观锁），无则 POST 新建
+        const cur = await giteeFetchFile();
+        const body = new URLSearchParams();
+        body.set("access_token", config.giteeToken);
+        body.set("content", utf8ToBase64(JSON.stringify(state)));
+        body.set("message", "workbench sync " + new Date().toISOString());
+        body.set("branch", config.giteeBranch || DEFAULT_GITEE_BRANCH);
+        if (cur.sha) body.set("sha", cur.sha);
+        try {
+          res = await fetchWithTimeout(giteeContentsUrl(), {
+            method: cur.sha ? "PUT" : "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: body.toString()
+          }, 15000, 2);
+        } catch (e) {
+          throw new Error(networkFailMessage(e));
         }
       } else {
         res = await fetchWithTimeout(config.url + "/rest/v1/" + TABLE, {
@@ -587,10 +613,10 @@
     return rows && rows.length && rows[0].data ? normalizeState(rows[0].data) : null;
   }
 
-  // 一键切换到 LeanCloud 国内云并迁移数据：
-  // 收集「本机 + Supabase 云端 + LeanCloud 云端」三份数据，取最完整的一份写入 LeanCloud，
+  // 一键切换到 Gitee 私有仓库并迁移数据：
+  // 收集「本机 + Supabase 云端 + Gitee 云端」三份数据，取最完整的一份写入 Gitee，
   // 保证手机端尚未同步的新数据也不会丢。成功后切换 provider，之后自动同步全部走国内直连。
-  async function switchToLeanCloud(appId, appKey, host) {
+  async function switchToGitee(owner, repo, token, branch, path) {
     const prevConfig = Object.assign({}, config);
     const candidates = [];
     if (hasUserData(state)) candidates.push(state);
@@ -599,19 +625,17 @@
       if (sb && hasUserData(sb)) candidates.push(sb);
     } catch (e) { console.warn("迁移读取 Supabase 基线失败（不影响切换）", e); }
 
-    // 临时切到 LeanCloud 配置，读取目标端已有数据（若有）
-    config.provider = "leancloud";
-    config.lcAppId = appId;
-    config.lcAppKey = appKey;
-    config.lcHost = (host || DEFAULT_LC_HOST).replace(/\/+$/, "");
+    // 临时切到 Gitee 配置，读取目标仓库已有数据（若有）
+    config.provider = "gitee";
+    config.giteeOwner = owner;
+    config.giteeRepo = repo;
+    config.giteeToken = token;
+    config.giteeBranch = (branch || DEFAULT_GITEE_BRANCH).trim();
+    config.giteePath = (path || "data/state.json").trim().replace(/^\/+/, "");
     try {
-      const r = await lcFetchObject();
-      if (r.ok) {
-        const j = await r.json();
-        const obj = j && j.results && j.results[0];
-        if (obj && obj.data && hasUserData(obj.data)) candidates.push(normalizeState(obj.data));
-      }
-    } catch (e) { console.warn("迁移读取 LeanCloud 失败（将作为新空间初始化）", e); }
+      const f = await giteeFetchFile();
+      if (f.data && hasUserData(f.data)) candidates.push(normalizeState(f.data));
+    } catch (e) { console.warn("迁移读取 Gitee 失败（将作为新空间初始化）", e); }
 
     // 取最完整的一份；数据量相同时取时间戳较新的
     candidates.sort((a, b) => {
@@ -649,6 +673,12 @@
       const sb = await readSupabaseBaseline(prevConfig);
       if (sb && hasUserData(sb)) candidates.push(sb);
     } catch (e) { console.warn("切回时读取 Supabase 失败", e); }
+    if (prevConfig.provider === "gitee") {
+      try {
+        const f = await giteeFetchFile();
+        if (f.data && hasUserData(f.data)) candidates.push(normalizeState(f.data));
+      } catch (e) { console.warn("切回时读取 Gitee 失败", e); }
+    }
     candidates.sort((a, b) => {
       const d = dataWeight(b) - dataWeight(a);
       if (d !== 0) return d;
@@ -2780,41 +2810,47 @@
       ) +
       '</div>';
 
-    // 同步配置（国内 LeanCloud 免 VPN / 海外 Supabase 可回退）
+    // 同步配置（国内 Gitee 私有仓库免 VPN / 海外 Supabase 可回退）
     h += '<div class="card settings-card">' +
       '<h3>云端同步配置</h3>' +
-      '<div class="desc">改动后自动同步，无需手动点。推荐使用「国内云（LeanCloud）」，国内网络直连、不用挂 VPN；手机和电脑填同一套配置即可共享数据。</div>' +
+      '<div class="desc">改动后自动同步，无需手动点。推荐使用「国内云（Gitee 私有仓库）」，国内网络直连、不用挂 VPN，数据只存在你自己的私有仓库里；手机和电脑填同一套配置即可共享数据。</div>' +
       '<div class="status-box"><span class="sync-dot ' + (syncEnabled() ? (syncStatus === "synced" ? "synced" : syncStatus === "error" ? "error" : "syncing") : "") + '"></span><span>' + statusText + '</span></div>' +
       '<div class="backend-switch" style="display:flex;gap:8px;margin:10px 0 6px;flex-wrap:wrap">' +
-        '<button type="button" class="backend-opt ' + (isLeanCloud() ? "active" : "") + '" data-action="switch-view" data-view="lc">国内云 · LeanCloud（推荐·免 VPN）</button>' +
-        '<button type="button" class="backend-opt ' + (!isLeanCloud() ? "active" : "") + '" data-action="switch-view" data-view="sb">海外云 · Supabase</button>' +
+        '<button type="button" class="backend-opt ' + (isGitee() ? "active" : "") + '" data-action="switch-view" data-view="gt">国内云 · Gitee 私有仓库（推荐·免 VPN）</button>' +
+        '<button type="button" class="backend-opt ' + (!isGitee() ? "active" : "") + '" data-action="switch-view" data-view="sb">海外云 · Supabase</button>' +
       '</div>';
 
-    const view = ui.syncBackendView || (isLeanCloud() ? "lc" : "sb");
-    if (view === "lc") {
-      h += '<form id="lcForm">' +
-        '<div class="field"><label>空间码（自定义，用来区分你的数据空间）</label><input class="input" name="space" placeholder="例如：serena8863" value="' + esc(config.space) + '" required />' +
-        '<div class="field-hint">手机和电脑填同一个空间码即可共享数据，建议设得不易被猜到。</div></div>' +
-        '<div class="field"><label>LeanCloud App ID</label><input class="input" name="lcAppId" placeholder="从 LeanCloud 控制台复制" value="' + esc(config.lcAppId) + '" required /></div>' +
-        '<div class="field"><label>LeanCloud App Key</label><input class="input" name="lcAppKey" placeholder="从 LeanCloud 控制台复制" value="' + esc(config.lcAppKey) + '" required /></div>' +
-        '<div class="field"><label>服务器地址（API 域名）</label><input class="input" name="lcHost" placeholder="从控制台「应用凭证」页复制" value="' + esc(config.lcHost && config.lcHost !== DEFAULT_LC_HOST ? config.lcHost : "") + '" />' +
-        '<div class="field-hint">填控制台「设置 → 应用凭证」里显示的<b>服务器地址</b>（如 https://xxx.lc-cn-n1-shared.com 或你绑定的自有域名）。留空则用默认 ' + DEFAULT_LC_HOST + '。</div></div>' +
+    const view = ui.syncBackendView || (isGitee() ? "gt" : "sb");
+    if (view === "gt") {
+      h += '<form id="gtForm">' +
+        '<div class="field"><label>Gitee 用户名 / 组织（仓库所有者）</label><input class="input" name="giteeOwner" placeholder="例如：duxuena" value="' + esc(config.giteeOwner) + '" required />' +
+        '<div class="field-hint">打开你的 Gitee 私有仓库，网址 gitee.com/用户名/仓库名 中的「用户名」。</div></div>' +
+        '<div class="field"><label>仓库名</label><input class="input" name="giteeRepo" placeholder="例如：serena-workbench-data" value="' + esc(config.giteeRepo) + '" required />' +
+        '<div class="field-hint">建议新建一个<b>私有</b>仓库专门存放同步数据，仓库名随意。</div></div>' +
+        '<div class="field"><label>私人令牌（access_token）</label><input class="input" name="giteeToken" type="password" placeholder="Gitee 设置 → 私人令牌 里生成" value="' + esc(config.giteeToken) + '" required />' +
+        '<div class="field-hint">生成时只需勾选 <b>repo</b> 权限。此令牌只保存在本机浏览器，用于读写你自己的私有仓库，请勿泄露给他人。</div></div>' +
+        '<div class="field"><label>分支名 &amp; 文件路径（一般无需填写）</label>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-          '<button type="submit" class="btn btn-primary">' + (isLeanCloud() ? "保存并连接" : "切换到国内云并迁移数据") + '</button>' +
+          '<input class="input" name="giteeBranch" placeholder="分支：master" value="' + esc(config.giteeBranch === DEFAULT_GITEE_BRANCH ? "" : config.giteeBranch) + '" style="flex:1;min-width:120px" />' +
+          '<input class="input" name="giteePath" placeholder="路径：data/state.json" value="' + esc(config.giteePath === "data/state.json" ? "" : config.giteePath) + '" style="flex:1;min-width:160px" />' +
+        '</div>' +
+        '<div class="field-hint">留空默认用 master 分支的 data/state.json。手机和电脑保持一致即可。</div></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button type="submit" class="btn btn-primary">' + (isGitee() ? "保存并连接" : "切换到国内云并迁移数据") + '</button>' +
           '<button type="button" class="btn" data-action="sync-now">立即同步</button>' +
         '</div>' +
       '</form>' +
-      '<div class="notice">切换时会自动把现有 Supabase 云端 + 本机数据（含尚未同步的记录）完整迁移到国内云，一份不丢。之后手机/电脑都填这套 App ID、App Key、服务器地址、空间码，即可免 VPN 自动同步。</div>' +
-      '<details class="sql-details"><summary>首次使用：如何开通 LeanCloud 国内云</summary>' +
+      '<div class="notice">切换时会自动把现有 Supabase 云端 + 本机数据（含尚未同步的记录）完整迁移到你的 Gitee 私有仓库，一份不丢。之后手机/电脑都填同一套用户名、仓库名、私人令牌，即可免 VPN 自动同步。以后无论换手机、重装还是换电脑，只要填这套信息就能找回全部数据。</div>' +
+      '<details class="sql-details"><summary>首次使用：如何开通 Gitee 私有仓库并生成令牌</summary>' +
       '<div class="lc-guide">' +
-        '<div>1. 打开 <b>leancloud.cn</b> 注册账号并绑定手机号（国内云服务要求实名，微信/手机号即可）。</div>' +
-        '<div>2. 控制台 → <b>创建应用</b> → 选「开发版 · 华北节点」，起任意名字。</div>' +
-        '<div>3. 应用 → <b>设置 → 应用凭证</b>，复制 <b>App ID</b>、<b>App Key</b> 和 <b>服务器地址</b> 填到上面。</div>' +
-        '<div>4. 数据存储 → 创建 Class 名为 <b>WorkbenchState</b>，Class 权限设为「所有用户可读写」。</div>' +
-        '<div>5. 点上面「切换到国内云并迁移数据」即可，老数据自动搬过来。</div>' +
-        '<div class="lc-guide-tip">开发版每天 3 万次免费请求，个人使用完全够、永久免费。若第 4 步嫌麻烦，也可把 <b>Master Key</b>（末尾带 ,master）填到 App Key 栏，免配权限。国内版按监管要求建议绑定已备案的自有域名；未绑域名时控制台会提供临时共享域名供测试使用，初期可直接用。</div>' +
+        '<div>1. 打开 <b>gitee.com</b> 注册账号（手机号即可，免费，国内直连无需 VPN）。</div>' +
+        '<div>2. 点右上角「+」→ <b>新建仓库</b> → 仓库名随意（如 serena-workbench-data），务必勾选 <b>私有</b>，点创建。</div>' +
+        '<div>3. 右上角头像 → <b>设置</b> → <b>私人令牌</b> → <b>生成新令牌</b> → 只需勾选 <b>repo（仓库读写）</b> 权限 → 提交后<b>立刻复制</b>那串令牌（只显示一次，丢了需重新生成）。</div>' +
+        '<div>4. 把 <b>用户名</b>（gitee.com/用户名/仓库名 里的用户名）、<b>仓库名</b>、<b>私人令牌</b> 填到上面表单，点「切换到国内云并迁移数据」即可，老数据自动搬过来。</div>' +
+        '<div>5. 手机端打开同一网址 →「设置与同步」→ 填完全相同的三项，即刻共享数据。</div>' +
+        '<div class="lc-guide-tip">Gitee 私有仓库永久免费、数据只你自己可见，国内访问稳定、长期可用（不像部分云服务商会停服）。私人令牌相当于这间仓库的钥匙，请只填在自己的设备上，不要发给别人；若不慎泄露，可在 Gitee 私人令牌页删除并重新生成。</div>' +
       '</div></details>' +
-      (isLeanCloud() ? '<div style="margin-top:8px"><button class="btn btn-sm" data-action="switch-back-sb">切回 Supabase（保留数据）</button></div>' : '');
+      (isGitee() ? '<div style="margin-top:8px"><button class="btn btn-sm" data-action="switch-back-sb">切回 Supabase（保留数据）</button></div>' : '');
     } else {
       h += '<form id="syncForm">' +
         '<div class="field"><label>Project URL</label><input class="input" name="url" placeholder="https://xxxx.supabase.co" value="' + esc(config.url) + '" required /></div>' +
@@ -2826,7 +2862,7 @@
           '<button type="button" class="btn" data-action="sync-now">立即同步</button>' +
         '</div>' +
       '</form>' +
-      '<div class="notice">Supabase 服务器在海外，国内直连可能不稳定。若经常同步失败，建议切到上面的「国内云」免 VPN 使用。</div>' +
+      '<div class="notice">Supabase 服务器在海外，国内直连可能不稳定。若经常同步失败，建议切到上面的「国内云（Gitee 私有仓库）」免 VPN 使用。</div>' +
       '<details class="sql-details"><summary>需要重新建表时展开 SQL</summary>' +
       '<div class="code-block" id="sqlBlock">' + esc(SQL_SETUP) + '</div>' +
       '<button class="btn btn-sm" data-action="copy-sql">复制 SQL</button>' +
@@ -3923,17 +3959,18 @@
       toast("配置已保存");
       syncNow(true);
     }
-    if (e.target.id === "lcForm") {
+    if (e.target.id === "gtForm") {
       e.preventDefault();
-      const space = e.target.elements.space.value.trim();
-      const appId = e.target.elements.lcAppId.value.trim();
-      const appKey = e.target.elements.lcAppKey.value.trim();
-      const host = (e.target.elements.lcHost && e.target.elements.lcHost.value.trim()) || DEFAULT_LC_HOST;
-      if (!space || !appId || !appKey) { toast("请填写空间码、App ID 和 App Key"); return; }
-      config.space = space;
-      if (isLeanCloud()) {
+      const owner = e.target.elements.giteeOwner.value.trim();
+      const repo = e.target.elements.giteeRepo.value.trim();
+      const token = e.target.elements.giteeToken.value.trim();
+      const branch = (e.target.elements.giteeBranch && e.target.elements.giteeBranch.value.trim()) || DEFAULT_GITEE_BRANCH;
+      const path = (e.target.elements.giteePath && e.target.elements.giteePath.value.trim()) || "data/state.json";
+      if (!owner || !repo || !token) { toast("请填写 Gitee 用户名、仓库名和私人令牌"); return; }
+      if (isGitee()) {
         // 已在国内云，仅更新配置并重连
-        config.lcAppId = appId; config.lcAppKey = appKey; config.lcHost = host.replace(/\/+$/, "");
+        config.giteeOwner = owner; config.giteeRepo = repo; config.giteeToken = token;
+        config.giteeBranch = branch; config.giteePath = path.replace(/^\/+/, "");
         saveConfig();
         toast("配置已保存");
         syncNow(true);
@@ -3941,10 +3978,10 @@
         // 首次从 Supabase 切换到国内云：自动迁移所有数据
         toast("正在切换并迁移数据，请稍候…");
         try {
-          const r = await switchToLeanCloud(appId, appKey, host);
-          ui.syncBackendView = "lc";
+          const r = await switchToGitee(owner, repo, token, branch, path);
+          ui.syncBackendView = "gt";
           render();
-          toast("已切换到国内云并迁移完成（" + r.weight + " 条数据），以后免 VPN 自动同步");
+          toast("已切换到 Gitee 私有仓库并迁移完成（" + r.weight + " 条数据），以后免 VPN 自动同步");
         } catch (err) { toast("切换失败：" + err.message); }
       }
     }
